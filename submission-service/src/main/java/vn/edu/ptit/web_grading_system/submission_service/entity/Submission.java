@@ -41,4 +41,16 @@ public class Submission extends BaseEntity {
     @Column(nullable = false)
     @Builder.Default
     private Boolean latest = true;
+
+    // Review: 2026-12-07, user report — the lecturer's submission list showed raw user
+    // ids because roster enrichment keys on class_students.student_user_id, which stays
+    // NULL for accounts that never browsed after the roster import. Captured from the
+    // gateway-stamped JWT headers at presigned-url time (V2 migration); the email lets
+    // course-service fall back to the roster's own email binding, the name covers
+    // students of no class. Nullable: rows sent before this migration keep NULL.
+    @Column(name = "student_email")
+    private String studentEmail;
+
+    @Column(name = "student_name")
+    private String studentName;
 }

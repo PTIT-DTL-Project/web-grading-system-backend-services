@@ -28,6 +28,7 @@ import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import vn.edu.ptit.web_grading_system.submission_service.dto.response.PresignedUrlResponse;
+import vn.edu.ptit.web_grading_system.submission_service.dto.request.SubmitterIdentity;
 import vn.edu.ptit.web_grading_system.submission_service.dto.response.SubmissionResponse;
 import vn.edu.ptit.web_grading_system.submission_service.entity.Submission;
 import vn.edu.ptit.web_grading_system.submission_service.entity.SubmissionStatus;
@@ -139,7 +140,8 @@ public class SubmissionService {
     }
 
     @Transactional
-    public PresignedUrlResponse requestUpload(UUID assignmentId, UUID studentId, String zipFileName, UUID planId) {
+    public PresignedUrlResponse requestUpload(UUID assignmentId, UUID studentId, String zipFileName, UUID planId,
+            SubmitterIdentity submitter) {
         // Demote every previous latest row, not just the first: if a race already left
         // duplicate latest=true rows, this submit collapses them all (self-healing)
         // instead of preserving the inconsistency. Runs in this method's existing
@@ -160,6 +162,11 @@ public class SubmissionService {
                 .zipFileName(zipFileName)
                 .status(SubmissionStatus.PENDING)
                 .latest(true)
+                // Review: 2026-12-07, user report — record who submitted from the
+                // gateway-stamped JWT headers so the lecturer's list can name rows whose
+                // class_students.student_user_id is still NULL (never linked).
+                .studentEmail(submitter.email())
+                .studentName(submitter.fullName())
                 .build();
 
         entityManager.persist(submission);
@@ -252,8 +259,27 @@ public class SubmissionService {
                 .map(submissionMapper::toResponse);
     }
 
+    /**
+     * Lecturer grading view (called by course-service's internal client). When
+     * {@code studentId} is set the filter is applied here so the returned Page's total
+     * spans every matching row — filtering a single fetched page afterwards cannot.
+     * Review: 2026-12-07, user report — the lecturer's page 0 reported total=20
+     * (the page size) while more pages existed, hiding pagination entirely.
+     */
     @Transactional(readOnly = true)
-    public Page<SubmissionResponse> listByAssignment(UUID assignmentId, Pageable pageable) {
+    public Page<SubmissionResponse> listByAssignment(UUID assignmentId, UUID studentId, Pageable pageable) {
+        if (studentId != null) {
+            if (pageable.isUnpaged()) {
+                return new PageImpl<>(submissionRepository
+                        .findByAssignmentIdAndStudentIdOrderByCreatedAtDesc(assignmentId, studentId)
+                        .stream()
+                        .map(submissionMapper::toResponse)
+                        .toList());
+            }
+            return submissionRepository
+                    .findByAssignmentIdAndStudentIdOrderByCreatedAtDesc(assignmentId, studentId, pageable)
+                    .map(submissionMapper::toResponse);
+        }
         if (pageable.isUnpaged()) {
             return new PageImpl<>(submissionRepository.findByAssignmentIdOrderByCreatedAtDesc(assignmentId)
                     .stream()

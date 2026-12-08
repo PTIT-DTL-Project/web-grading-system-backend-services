@@ -8,6 +8,7 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import vn.edu.ptit.web_grading_system.submission_service.dto.request.SubmitterIdentity;
 import vn.edu.ptit.web_grading_system.submission_service.dto.response.PresignedUrlResponse;
 import vn.edu.ptit.web_grading_system.submission_service.dto.response.SubmissionResponse;
 import vn.edu.ptit.web_grading_system.submission_service.dto.response.SubmissionZipDownloadResponse;
@@ -44,6 +45,13 @@ public class SubmissionController {
             // previously turned it into 500). Blank/garbage → 400 via the existing
             // IllegalArgumentException handler. Shorthand like "1-1-1-1-1" is rejected
             // (UUID.fromString is lenient) so a phantom student is never stamped.
+            // Review: 2026-12-07, user report — identity beyond the id is captured here
+            // so the lecturer's list can name rows course-service cannot enrich (accounts
+            // not yet self-linked into the roster). The gateway stamps X-User-Email and
+            // X-User-FirstName/LastName from the validated JWT for every request.
+            @RequestHeader(value = "X-User-Email", defaultValue = "") String emailHeader,
+            @RequestHeader(value = "X-User-FirstName", defaultValue = "") String firstNameHeader,
+            @RequestHeader(value = "X-User-LastName", defaultValue = "") String lastNameHeader,
             @RequestHeader("X-User-Id") String studentIdHeader) {
         UUID studentId = UUID.fromString(studentIdHeader);
         // Review: 2026-09-28, Pullfrog PR #24 — UUID.fromString accepts shorthand groups ("1-1-1-1-1",
@@ -56,7 +64,8 @@ public class SubmissionController {
                 assignmentId,
                 studentId,
                 zipFileName,
-                planId);
+                planId,
+                SubmitterIdentity.of(emailHeader, firstNameHeader, lastNameHeader));
         return ResponseEntity.status(HttpStatus.CREATED).body(response);
     }
 

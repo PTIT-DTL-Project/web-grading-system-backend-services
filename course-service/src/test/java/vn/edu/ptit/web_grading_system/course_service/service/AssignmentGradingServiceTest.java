@@ -93,6 +93,16 @@ class AssignmentGradingServiceTest {
         return student;
     }
 
+    /** Roster row imported from CSV: email present, user not linked yet. */
+    private static ClassStudent rosteredWithEmail(String studentCode, String studentName, String email) {
+        ClassStudent student = new ClassStudent();
+        student.setClassId(CLASS_ID);
+        student.setStudentCode(studentCode);
+        student.setStudentName(studentName);
+        student.setEmail(email);
+        return student;
+    }
+
     private static StudentResultResponse group() {
         return StudentResultResponse.builder()
                 .studentUserId(STUDENT)
@@ -322,7 +332,7 @@ class AssignmentGradingServiceTest {
                 .studentId(stranger)
                 .status("UPLOADED")
                 .build();
-        when(submissionInternalClient.listByAssignment(ASSIGNMENT_ID, null, null))
+        when(submissionInternalClient.listByAssignment(ASSIGNMENT_ID, null, null, null))
                 .thenReturn(new PageImpl<>(List.of(row, departed)));
 
         List<SubmissionResponse> out = service().submissions(ASSIGNMENT_ID, OWNER, null, null, null).getContent();
@@ -347,14 +357,13 @@ class AssignmentGradingServiceTest {
         when(classStudentRepository.findAllByClassId(CLASS_ID))
                 .thenReturn(List.of(rostered(STUDENT, "SV0001", "Nguyen Van A"),
                         rostered(sv2, "SV0002", "Tran Van B")));
-        when(submissionInternalClient.listByAssignment(ASSIGNMENT_ID, null, null))
+        // Review: 2026-12-07 — the studentCode narrowing is applied by submission-service
+        // (server-side) so page totals stay exact; course-service only translates the
+        // roster code into the user id it is keyed on.
+        when(submissionInternalClient.listByAssignment(ASSIGNMENT_ID, STUDENT, null, null))
                 .thenReturn(new PageImpl<>(List.of(
                         SubmissionResponse.builder().assignmentId(ASSIGNMENT_ID)
-                                .studentId(STUDENT).status("UPLOADED").build(),
-                        SubmissionResponse.builder().assignmentId(ASSIGNMENT_ID)
-                                .studentId(sv2).status("UPLOADED").build(),
-                        SubmissionResponse.builder().assignmentId(ASSIGNMENT_ID)
-                                .studentId(sv2).status("LATE").build())));
+                                .studentId(STUDENT).status("UPLOADED").build())));
 
         List<SubmissionResponse> sv1Only = service().submissions(ASSIGNMENT_ID, OWNER, "SV0001", null, null).getContent();
         assertEquals(1, sv1Only.size());
@@ -415,13 +424,15 @@ class AssignmentGradingServiceTest {
         when(classStudentRepository.findAllByClassId(CLASS_ID))
                 .thenReturn(List.of(rostered(STUDENT, "SV0001", "A"),
                         rostered(sv2, "SV0002", "B")));
-        when(submissionInternalClient.listByAssignment(ASSIGNMENT_ID, 0, 2))
+        when(submissionInternalClient.listByAssignment(ASSIGNMENT_ID, null, 0, 2))
                 .thenReturn(new PageImpl<>(List.of(
                         SubmissionResponse.builder().assignmentId(ASSIGNMENT_ID).studentId(STUDENT).build(),
-                        SubmissionResponse.builder().assignmentId(ASSIGNMENT_ID).studentId(sv2).build(),
                         SubmissionResponse.builder().assignmentId(ASSIGNMENT_ID).studentId(sv2).build()),
                         PageRequest.of(0, 2), 3));
-        when(submissionInternalClient.listByAssignment(ASSIGNMENT_ID, 0, 10))
+        // Review: 2026-12-07, user report — the total must be the upstream one (every
+        // matching row), not the fetched page's row count: the lecturer's page 0 used to
+        // report meta.total=20 / pages=1 and hid pagination entirely.
+        when(submissionInternalClient.listByAssignment(ASSIGNMENT_ID, null, 0, 10))
                 .thenReturn(new PageImpl<>(List.of(
                         SubmissionResponse.builder().assignmentId(ASSIGNMENT_ID).studentId(STUDENT).build(),
                         SubmissionResponse.builder().assignmentId(ASSIGNMENT_ID).studentId(sv2).build(),
@@ -432,8 +443,53 @@ class AssignmentGradingServiceTest {
         assertEquals(2, p0.getContent().size());
         assertEquals(3, p0.getTotalElements());
         assertEquals(2, p0.getTotalPages());
-        // Single-student filter still narrows before paging.
+        // Single-student filter narrows upstream (server-side), so the total is exact.
+        when(submissionInternalClient.listByAssignment(ASSIGNMENT_ID, sv2, 0, 10))
+                .thenReturn(new PageImpl<>(List.of(
+                        SubmissionResponse.builder().assignmentId(ASSIGNMENT_ID).studentId(sv2).build(),
+                        SubmissionResponse.builder().assignmentId(ASSIGNMENT_ID).studentId(sv2).build()),
+                        PageRequest.of(0, 10), 2));
         Page<SubmissionResponse> sv2Page = service().submissions(ASSIGNMENT_ID, OWNER, "SV0002", 0, 10);
         assertEquals(2, sv2Page.getContent().size());
+        assertEquals(2, sv2Page.getTotalElements());
+    }
+
+    // Review: 2026-12-07, user report — the grading view showed raw user ids because
+    // roster binding keys on student_user_id, which stays NULL for accounts imported
+    // from CSV that never browsed (linkStudent runs only on the student's own reads).
+    // submission-service now stamps the submitter's email/name from the gateway JWT
+    // headers; course-service falls back to the roster's own email binding, then keeps
+    // the declared name when not even the email matches.
+    @Test
+    void submissions_fallsBackToRosterEmailAndStoredName() {
+        ownerExistsOnMyClass();
+        when(classStudentRepository.findAllByClassId(CLASS_ID))
+                .thenReturn(List.of(rosteredWithEmail("SV0001", "Nguyen Van A", "sv0001@ptit.edu.vn")));
+        SubmissionResponse byEmail = SubmissionResponse.builder()
+                .id(UUID.randomUUID())
+                .assignmentId(ASSIGNMENT_ID)
+                .studentId(UUID.randomUUID())
+                .status("UPLOADED")
+                .studentEmail("SV0001@ptit.edu.vn") // case-insensitive against the roster
+                .build();
+        SubmissionResponse byNameOnly = SubmissionResponse.builder()
+                .id(UUID.randomUUID())
+                .assignmentId(ASSIGNMENT_ID)
+                .studentId(UUID.randomUUID())
+                .status("UPLOADED")
+                .studentEmail("stranger@ptit.edu.vn")
+                .studentName("Pham Thi B")
+                .build();
+
+        when(submissionInternalClient.listByAssignment(ASSIGNMENT_ID, null, null, null))
+                .thenReturn(new PageImpl<>(List.of(byEmail, byNameOnly)));
+
+        List<SubmissionResponse> out = service().submissions(ASSIGNMENT_ID, OWNER, null, null, null).getContent();
+
+        assertEquals("SV0001", out.get(0).getStudentCode());
+        assertEquals("Nguyen Van A", out.get(0).getStudentName());
+        // No roster row owns this email: keep the declared name, never guess a code.
+        assertNull(out.get(1).getStudentCode());
+        assertEquals("Pham Thi B", out.get(1).getStudentName());
     }
 }

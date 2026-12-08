@@ -24,6 +24,7 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -123,6 +124,25 @@ public class AssignmentGradingService {
                 // matching ClassStudentRepository.findByClassIdAndStudentCode's Optional.
                 .collect(Collectors.toMap(ClassStudent::getStudentUserId,
                         student -> student, (first, second) -> first));
+    }
+
+    /**
+     * Roster rows keyed by lowercase email — the same binding rule
+     * {@link StudentIdentityService#linkStudent} trusts. Fallback for submissions whose
+     * student_user_id has no roster match yet (accounts that never browsed after the
+     * import): submission-service stores the submitter's email from the JWT headers.
+     */
+    private Map<String, ClassStudent> rosterByEmail(UUID classId) {
+        if (classId == null) {
+            return Map.of();
+        }
+        Map<String, ClassStudent> byEmail = new LinkedHashMap<>();
+        for (ClassStudent student : classStudentRepository.findAllByClassId(classId)) {
+            if (student.getEmail() != null && !student.getEmail().isBlank()) {
+                byEmail.putIfAbsent(student.getEmail().toLowerCase(Locale.ROOT), student);
+            }
+        }
+        return byEmail;
     }
 
     /**
@@ -281,9 +301,12 @@ public class AssignmentGradingService {
         }
         UUID studentUserId = wantedId.orElse(null);
         // Roster read first, Feign second: same no-connection-across-HTTP rule as above.
-        // Forward page/size to submission-service for true server-side paging.
+        // Forward page/size AND the student narrowing to submission-service — filtering a
+        // single fetched page afterwards reported the page size as the total (meta.total=20
+        // with pages=1 while more pages existed, so pagination disappeared) and dropped
+        // rows beyond the page. Review: 2026-12-07, user report.
         Page<SubmissionResponse> fetched = traceFeign("client.submission-service.listByAssignment",
-                () -> submissionInternalClient.listByAssignment(assignmentId, page, size));
+                () -> submissionInternalClient.listByAssignment(assignmentId, studentUserId, page, size));
         List<SubmissionResponse> rows = fetched.getContent();
         // Practice assignments have classId == NULL, so no class roster exists: enrich code/name from
         // class_students by student_user_id of the submissions.
@@ -293,32 +316,35 @@ public class AssignmentGradingService {
                         .filter(Objects::nonNull)
                         .collect(Collectors.toSet()))
                 : roster;
+        // Roster rows the student has not self-linked into yet (student_user_id NULL until
+        // their first browse runs StudentIdentityService.linkStudent) still surfaced as raw
+        // user ids in the grading view. submission-service now stores the submitter's
+        // email/name from the gateway-stamped JWT headers, so fall back to the roster's own
+        // email binding — the same rule linkStudentIdentity trusts — and then to the
+        // declared name. Review: 2026-12-07.
+        Map<String, ClassStudent> rosterByEmail = classId == null
+                ? Map.of() : rosterByEmail(classId);
         for (SubmissionResponse row : rows) {
             ClassStudent student = row.getStudentId() == null
                     ? null : identity.get(row.getStudentId());
+            if (student == null && row.getStudentEmail() != null) {
+                student = rosterByEmail.get(row.getStudentEmail().toLowerCase(Locale.ROOT));
+            }
             if (student != null) {
                 row.setStudentCode(student.getStudentCode());
                 row.setStudentName(student.getStudentName());
+            } else if (row.getStudentName() != null) {
+                // No roster match: keep the submitter's self-declared name so the
+                // lecturer sees a person, not a raw id. studentCode stays null — the
+                // code is the roster's authority, a guessed one would be wrong.
             }
         }
-        // Narrow to the requested student (null => whole class, keep all rows).
-        List<SubmissionResponse> narrowed;
-        if (studentUserId != null) {
-            narrowed = rows.stream()
-                    .filter(row -> studentUserId.equals(row.getStudentId()))
-                    .toList();
-        } else {
-            narrowed = rows;
-        }
-        // Page the narrowed set. When no page/size were supplied (null), the
-        // upstream PageImpl already carries the full list — pass it through.
-        // When filtering reduced the content (studentCode narrowing happens client-side
-        // here, post-fetch), re-slice to reflect the actual visible total.
+        // No page/size (null) → the upstream PageImpl already carries the full list —
+        // pass it through. Otherwise the upstream total spans every matching row; only
+        // the envelope identity changes.
         if (page == null || size == null) {
-            return new PageImpl<>(narrowed);
+            return new PageImpl<>(rows);
         }
-        int from = Math.max(0, Math.min(page * size, narrowed.size()));
-        int to = Math.min(from + size, narrowed.size());
-        return new PageImpl<>(narrowed.subList(from, to), PageRequest.of(page, size), narrowed.size());
+        return new PageImpl<>(rows, PageRequest.of(page, size), fetched.getTotalElements());
     }
 }
