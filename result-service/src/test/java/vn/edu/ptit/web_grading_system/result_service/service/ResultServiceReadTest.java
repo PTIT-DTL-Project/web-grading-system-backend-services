@@ -54,7 +54,7 @@ class ResultServiceReadTest {
         step.setId(UUID.randomUUID());
         ResultRepository results = Mockito.mock(ResultRepository.class);
         StepResultRepository steps = Mockito.mock(StepResultRepository.class);
-        Mockito.when(results.findBySubmissionId(submissionId)).thenReturn(List.of(result));
+        Mockito.when(results.findBySubmissionIdOrderByCreatedAtAsc(submissionId)).thenReturn(List.of(result));
         Mockito.when(steps.findByResultId(resultId)).thenReturn(List.of(step));
 
         List<ResultResponse> responses = service(results, steps).getBySubmissionId(submissionId);
@@ -74,7 +74,7 @@ class ResultServiceReadTest {
         ResultRepository results = Mockito.mock(ResultRepository.class);
         StepResultRepository steps = Mockito.mock(StepResultRepository.class);
         UUID submissionId = UUID.randomUUID();
-        Mockito.when(results.findBySubmissionId(submissionId)).thenReturn(List.of());
+        Mockito.when(results.findBySubmissionIdOrderByCreatedAtAsc(submissionId)).thenReturn(List.of());
 
         List<ResultResponse> responses =
                 service(results, steps).getBySubmissionId(submissionId);

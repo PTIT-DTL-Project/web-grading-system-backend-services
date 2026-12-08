@@ -15,4 +15,12 @@ public interface StepResultRepository extends JpaRepository<StepResult, UUID> {
 
     /** Batched alternative to {@link #findByResultId} for the class-wide results view. */
     List<StepResult> findByResultIdIn(Collection<UUID> resultIds);
+
+    /**
+     * Clears one attempt's evidence before its row is rewritten by a re-grade.
+     * Review: 2026-12-08 — the replaced attempt's steps pointed at requests from a
+     * different run (own extracted ids, own container port), so keeping them would
+     * show two step lists under one score.
+     */
+    void deleteByResultId(UUID resultId);
 }

@@ -16,7 +16,13 @@ public interface ResultRepository extends JpaRepository<Result, UUID> {
     /** Every latest row of one assignment — the lecturer's class-wide grading view. */
     List<Result> findByAssignmentIdAndLatestTrue(UUID assignmentId);
 
-    List<Result> findBySubmissionId(UUID submissionId);
+    /**
+     * Every row of one submission, oldest first. The ordering matters twice:
+     * the by-submission read renders cards in grading order, and the create path
+     * relies on it to keep the newest row of a re-graded submission
+     * (2026-12-08: an un-ordered read handed the stale attempt back to the FE).
+     */
+    List<Result> findBySubmissionIdOrderByCreatedAtAsc(UUID submissionId);
 
     /** Every attempt row of these assignments for one student (max-policy reads). */
     List<Result> findByAssignmentIdInAndStudentId(Collection<UUID> assignmentIds, UUID studentId);

@@ -485,7 +485,7 @@ public class ResultService {
      */
     @Transactional(readOnly = true)
     public List<ResultResponse> getBySubmissionId(UUID submissionId) {
-        return resultRepository.findBySubmissionId(submissionId).stream()
+        return resultRepository.findBySubmissionIdOrderByCreatedAtAsc(submissionId).stream()
                 .map(result -> toResponse(result,
                         stepResultRepository.findByResultId(result.getId())))
                 .toList();
@@ -542,16 +542,22 @@ public class ResultService {
     }
 
     /**
-     * Persists one grading report from executor-service. Demotes the previous
-     * latest row(s) so reads keep working, then inserts the new result plus
-     * its step rows. Returns the new result id.
+     * Persists one grading report from executor-service. One row per
+     * (submission, scope, plan): a re-grade of the same submission REPLACES the
+     * previous row instead of adding one.
      *
-     * <p>A whole-assignment ({@code FULL}) run supersedes every per-plan
-     * latest row of the same (student, assignment) — its single row already
-     * aggregates all plans, so keeping an older per-plan latest would
-     * double-count it in the average (2026-10-10: exercise 5.00 for a 10).
-     * A single-plan run demotes only its own plan scope, leaving sibling
-     * plans untouched.
+     * <p>Review: 2026-12-08 — a submission graded six times (each run re-ran the
+     * plan, e.g. after a failed attempt was reset) left six rows for one plan, and
+     * the student's result page sums the rows of a submission as if each were a
+     * different plan: 9.00 x 6 rendered as 54.00/60.00. The submission id is the
+     * identity of a report, so extra rows are duplicates by definition, whatever
+     * produced them (reset, reaper re-enqueue, or a retried POST).
+     *
+     * <p>A whole-assignment ({@code FULL}) run supersedes every per-plan latest row
+     * of the same (student, assignment) — its single row already aggregates all
+     * plans, so keeping an older per-plan latest would double-count it in the
+     * average (2026-10-10: exercise 5.00 for a 10). A single-plan run demotes only
+     * its own plan scope, leaving sibling plans untouched.
      */
     @Transactional
     public UUID createResult(CreateResultRequest request) {
@@ -583,21 +589,7 @@ public class ResultService {
         // report silently as a 4xx). Review: 2026-10-12, Postman capture found it.
         resultRepository.saveAllAndFlush(previous);
 
-        Result result = resultRepository.save(Result.builder()
-                .submissionId(request.getSubmissionId())
-                .assignmentId(request.getAssignmentId())
-                .studentId(request.getStudentId())
-                .planId(request.getPlanId())
-                .scope(scope)
-                .planWeight(request.getPlanWeight())
-                .score(request.getScore())
-                .maxScore(request.getMaxScore() != null
-                        ? request.getMaxScore() : new BigDecimal("10.00"))
-                .status(status)
-                .summaryLog(request.getSummaryLog())
-                .latest(true)
-                .completedAt(java.time.OffsetDateTime.now())
-                .build());
+        Result result = replaceOrInsert(request, scope, status);
         if (request.getStepResults() != null) {
             for (CreateResultRequest.StepResultItem item : request.getStepResults()) {
                 StepType stepType;
@@ -639,5 +631,72 @@ public class ResultService {
             }
         }
         return result.getId();
+    }
+
+    /**
+     * The row a report belongs to: same submission, same scope, same plan.
+     * Updates it in place when it exists, otherwise inserts a new one.
+     *
+     * <p>Review: 2026-12-08 — a submission that was graded several times (each run
+     * carries its own step evidence, e.g. a fresh container port) produced one row
+     * per run. Reads of that submission then stacked them: the FE totals every row
+     * of a submission, so six 9.00 rows showed 54.00/60.00.
+     *
+     * <p>Step rows of the replaced attempt are deleted first: the previous attempt's
+     * evidence describes requests that no longer belong to the score (its extracted
+     * ids, ports and bodies are from another run) and keeping both sets would make
+     * the detail table show steps twice.
+     */
+    private Result replaceOrInsert(CreateResultRequest request, ResultScope scope, ResultStatus status) {
+        java.time.OffsetDateTime now = java.time.OffsetDateTime.now();
+        BigDecimal maxScore = request.getMaxScore() != null
+                ? request.getMaxScore() : new BigDecimal("10.00");
+
+        List<Result> sameRun = resultRepository
+                .findBySubmissionIdOrderByCreatedAtAsc(request.getSubmissionId()).stream()
+                .filter(r -> r.getScope() == scope)
+                .filter(r -> scope == ResultScope.FULL
+                        ? r.getPlanId() == null
+                        : java.util.Objects.equals(r.getPlanId(), request.getPlanId()))
+                .toList();
+
+        Result result;
+        if (sameRun.isEmpty()) {
+            result = resultRepository.save(Result.builder()
+                    .submissionId(request.getSubmissionId())
+                    .assignmentId(request.getAssignmentId())
+                    .studentId(request.getStudentId())
+                    .planId(request.getPlanId())
+                    .scope(scope)
+                    .planWeight(request.getPlanWeight())
+                    .score(request.getScore())
+                    .maxScore(maxScore)
+                    .status(status)
+                    .summaryLog(request.getSummaryLog())
+                    .latest(true)
+                    .completedAt(now)
+                    .build());
+        } else {
+            // Keep the newest row and retire any older duplicate so the row count of
+            // this (submission, scope, plan) collapses back to one on the next report.
+            result = sameRun.get(sameRun.size() - 1);
+            for (Result stale : sameRun.subList(0, sameRun.size() - 1)) {
+                stale.setLatest(false);
+                stale.setDeletedAt(now);
+                resultRepository.save(stale);
+            }
+            result.setScore(request.getScore());
+            result.setMaxScore(maxScore);
+            result.setStatus(status);
+            result.setSummaryLog(request.getSummaryLog());
+            if (request.getPlanWeight() != null) {
+                result.setPlanWeight(request.getPlanWeight());
+            }
+            result.setCompletedAt(now);
+            result.setLatest(true);
+            result = resultRepository.save(result);
+            stepResultRepository.deleteByResultId(result.getId());
+        }
+        return result;
     }
 }
