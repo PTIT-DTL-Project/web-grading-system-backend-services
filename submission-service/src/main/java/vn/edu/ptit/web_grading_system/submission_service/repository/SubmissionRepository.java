@@ -36,6 +36,17 @@ public interface SubmissionRepository extends JpaRepository<Submission, UUID> {
 
     Page<Submission> findByAssignmentIdOrderByCreatedAtDesc(UUID assignmentId, Pageable pageable);
 
+    // Review: 2026-12-07, user report — narrowing the lecturer's list to one student
+    // used to happen client-side in course-service after a single page was fetched,
+    // so the filtered total was wrong once a class crossed one page. The filter now
+    // rides the internal request so Spring computes exact totals; reuses
+    // idx_submissions_assignment_student.
+    Page<Submission> findByAssignmentIdAndStudentIdOrderByCreatedAtDesc(
+            UUID assignmentId, UUID studentId, Pageable pageable);
+
+    List<Submission> findByAssignmentIdAndStudentIdOrderByCreatedAtDesc(
+            UUID assignmentId, UUID studentId);
+
     Optional<Submission> findByRustfsPath(String rustfsPath);
 
     // Returns a List: there is no unique constraint on submissions.latest — the real

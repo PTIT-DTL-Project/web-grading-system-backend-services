@@ -135,6 +135,26 @@ class SubmissionControllerTest {
         assertEquals(expected, captor.getValue().getStudentId());
     }
 
+    // Review: 2026-12-07, user report — the gateway stamps X-User-Email and
+    // X-User-FirstName/LastName from the validated JWT; the row must store them so the
+    // lecturer's list can name submissions whose roster link is still missing.
+    @Test
+    void requestUpload_capturesSubmitterIdentityFromGatewayHeaders() throws Exception {
+        var expected = UUID.fromString("2d93941a-4221-458b-a03d-43bd6315d02e");
+        mvc.perform(post("/api/v1/submissions/presigned-url")
+                        .param("assignmentId", UUID.randomUUID().toString())
+                        .param("zipFileName", "x.zip")
+                        .header("X-User-Id", expected.toString())
+                        .header("X-User-Email", "b22dckh022@ptit.edu.vn")
+                        .header("X-User-FirstName", "Mai")
+                        .header("X-User-LastName", "Tùng Dương"))
+                .andExpect(status().isCreated());
+        ArgumentCaptor<Submission> captor = ArgumentCaptor.forClass(Submission.class);
+        verify(entityManager).persist(captor.capture());
+        assertEquals("b22dckh022@ptit.edu.vn", captor.getValue().getStudentEmail());
+        assertEquals("Mai Tùng Dương", captor.getValue().getStudentName());
+    }
+
     @Test
     void requestUpload_missingHeader_returns400ViaRealResolution() throws Exception {
         mvc.perform(post("/api/v1/submissions/presigned-url")

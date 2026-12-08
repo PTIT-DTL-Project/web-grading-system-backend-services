@@ -32,9 +32,15 @@ public class SubmissionResponse {
     /** Null = whole-assignment submission; set when the student picked one plan. */
     private UUID planId;
     /**
-     * Roster code/name enriched by course-service (submission-service only knows
-     * the Keycloak user id). Null when the student left the roster — the row is
-     * still returned, like the results view does.
+     * Submitter's contact, stamped by submission-service from the gateway JWT headers
+     * at presigned-url time. Read-only passthrough: drives the email fallback of the
+     * roster enrichment below, never returned to the FE from this service.
+     */
+    private String studentEmail;
+    /**
+     * Roster code/name enriched by course-service. Kept null when no roster row binds
+     * the submitter (student_user_id not linked, email outside this class) — the row
+     * is still returned, like the results view does.
      */
     private String studentCode;
     private String studentName;

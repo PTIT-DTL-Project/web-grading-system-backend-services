@@ -38,11 +38,15 @@ public class SubmissionInternalController {
     public ResponseEntity<Page<SubmissionResponse>> listByAssignment(
             @PathVariable UUID assignmentId,
             @RequestParam(required = false) Integer page,
-            @RequestParam(required = false) Integer size) {
+            @RequestParam(required = false) Integer size,
+            // Review: 2026-12-07, user report — one-student narrowing moved here from
+            // course-service's post-fetch slice, whose total only counted the fetched
+            // page and hid rows beyond it once a class crossed one page.
+            @RequestParam(required = false) UUID studentId) {
         Pageable pageable = (page != null && size != null)
                 ? PageRequest.of(page, size)
                 : Pageable.unpaged();
-        return ResponseEntity.ok(submissionService.listByAssignment(assignmentId, pageable));
+        return ResponseEntity.ok(submissionService.listByAssignment(assignmentId, studentId, pageable));
     }
 
     @PutMapping("/{id}/status")

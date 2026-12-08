@@ -25,6 +25,7 @@ public interface SubmissionInternalClient {
     @GetMapping("/api/v1/internal/submissions/assignment/{assignmentId}")
     Page<SubmissionResponse> listByAssignment(
             @PathVariable("assignmentId") UUID assignmentId,
+            @RequestParam(required = false) UUID studentId,
             @RequestParam(required = false) Integer page,
             @RequestParam(required = false) Integer size);
 }
