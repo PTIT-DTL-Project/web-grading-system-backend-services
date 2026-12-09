@@ -574,21 +574,6 @@ public class ResultService {
             throw new IllegalArgumentException("Unknown result status: " + request.getStatus());
         }
         ResultScope scope = request.getPlanId() == null ? ResultScope.FULL : ResultScope.PLAN;
-        List<Result> previous = scope == ResultScope.FULL
-                ? resultRepository.findByStudentIdAndAssignmentIdAndLatestTrue(
-                        request.getStudentId(), request.getAssignmentId())
-                : resultRepository.findByStudentIdAndAssignmentIdAndPlanIdAndLatestTrue(
-                        request.getStudentId(), request.getAssignmentId(), request.getPlanId());
-        for (Result old : previous) {
-            old.setLatest(false);
-        }
-        // Flush the demotion BEFORE inserting: Hibernate flushes entity INSERTs
-        // before UPDATEs within one transaction, so without this the new
-        // latest=true row hits idx_results_latest while the old one is still
-        // true → 409 on every same-scope regrade (executor then drops the
-        // report silently as a 4xx). Review: 2026-10-12, Postman capture found it.
-        resultRepository.saveAllAndFlush(previous);
-
         Result result = replaceOrInsert(request, scope, status);
         if (request.getStepResults() != null) {
             for (CreateResultRequest.StepResultItem item : request.getStepResults()) {
@@ -646,6 +631,24 @@ public class ResultService {
      * evidence describes requests that no longer belong to the score (its extracted
      * ids, ports and bodies are from another run) and keeping both sets would make
      * the detail table show steps twice.
+     *
+     * <p>Two unique indexes meet in this method, and each is owned by exactly one
+     * mechanism:
+     * <ul>
+     *   <li>{@code uk_results_submission_scope_plan} (V9) is owned by the
+     *       {@code sameRun} lookup: one live row per (submission, scope, plan). The
+     *       newest row is rewritten in place and older duplicates are retired.</li>
+     *   <li>{@code idx_results_latest} (V2) is owned by
+     *       {@link #demoteLatestRivals}: at most one latest row per (student,
+     *       assignment, plan). It flushes the demotion before the promoted row is
+     *       written, because Hibernate flushes INSERTs before UPDATEs within one
+     *       transaction.</li>
+     * </ul>
+     *
+     * <p>Review: 2026-12-09, code review (non-blocking) — the demotion used to run
+     * in {@link #createResult} as a second lifecycle before this method, so a
+     * report demoted and then re-promoted the same row. It now lives here, and the
+     * promoted row is excluded from its own demotion.
      */
     private Result replaceOrInsert(CreateResultRequest request, ResultScope scope, ResultStatus status) {
         java.time.OffsetDateTime now = java.time.OffsetDateTime.now();
@@ -662,6 +665,7 @@ public class ResultService {
 
         Result result;
         if (sameRun.isEmpty()) {
+            demoteLatestRivals(request, scope, null);
             result = resultRepository.save(Result.builder()
                     .submissionId(request.getSubmissionId())
                     .assignmentId(request.getAssignmentId())
@@ -685,6 +689,7 @@ public class ResultService {
                 stale.setDeletedAt(now);
                 resultRepository.save(stale);
             }
+            demoteLatestRivals(request, scope, result.getId());
             result.setScore(request.getScore());
             result.setMaxScore(maxScore);
             result.setStatus(status);
@@ -698,5 +703,42 @@ public class ResultService {
             stepResultRepository.deleteByResultId(result.getId());
         }
         return result;
+    }
+
+    /**
+     * Frees the latest slot guarded by {@code idx_results_latest} before this
+     * report's row takes it.
+     *
+     * <p>A {@code FULL} report supersedes every per-plan latest row of the same
+     * (student, assignment): its single row already aggregates all plans, so
+     * keeping an older per-plan latest would double-count it in the average
+     * (2026-10-10: exercise 5.00 for a 10). A single-plan run demotes only its own
+     * plan scope, leaving sibling plans untouched.
+     *
+     * <p>The flush is load-bearing: Hibernate flushes entity INSERTs before
+     * UPDATEs within one transaction, so without it a new latest=true row hits
+     * idx_results_latest while the old one is still true → 409 on every
+     * same-scope regrade (executor then drops the report silently as a 4xx).
+     * Review: 2026-10-12, Postman capture found it.
+     *
+     * @param promotedId row that will hold the latest slot, excluded from the
+     *                   demotion (null when the report inserts a new row)
+     */
+    private void demoteLatestRivals(CreateResultRequest request, ResultScope scope, UUID promotedId) {
+        List<Result> latest = scope == ResultScope.FULL
+                ? resultRepository.findByStudentIdAndAssignmentIdAndLatestTrue(
+                        request.getStudentId(), request.getAssignmentId())
+                : resultRepository.findByStudentIdAndAssignmentIdAndPlanIdAndLatestTrue(
+                        request.getStudentId(), request.getAssignmentId(), request.getPlanId());
+        List<Result> rivals = latest.stream()
+                .filter(r -> promotedId == null || !promotedId.equals(r.getId()))
+                .toList();
+        if (rivals.isEmpty()) {
+            return;
+        }
+        for (Result rival : rivals) {
+            rival.setLatest(false);
+        }
+        resultRepository.saveAllAndFlush(rivals);
     }
 }
