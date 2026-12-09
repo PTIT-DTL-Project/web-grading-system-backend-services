@@ -186,6 +186,75 @@ class ResultServiceCreateTest {
         assertEquals(201, savedStep.getValue().getResponseStatus());
     }
 
+    /**
+     * Review: 2026-12-08 — a re-grade of the same submission must overwrite its row.
+     * Six rows for one (submission, plan) made the student page total the row scores
+     * (9.00 x 6 = 54.00/60.00); the submission id is the identity of a report.
+     */
+    @Test
+    void createResult_sameSubmissionRegrade_replacesRowAndSteps() {
+        Fixture f = fixture();
+        UUID submissionId = UUID.randomUUID();
+        UUID planId = UUID.randomUUID();
+        Result existing = Result.builder()
+                .submissionId(submissionId)
+                .scope(ResultScope.PLAN)
+                .planId(planId)
+                .score(new BigDecimal("3.00"))
+                .maxScore(new BigDecimal("10.00"))
+                .status(ResultStatus.DONE)
+                .latest(true)
+                .build();
+        existing.setId(UUID.randomUUID());
+        Mockito.when(f.results().findBySubmissionIdOrderByCreatedAtAsc(submissionId))
+                .thenReturn(List.of(existing));
+
+        CreateResultRequest req = request(planId);
+        req.setSubmissionId(submissionId);
+        UUID returnedId = f.service().createResult(req);
+
+        assertEquals(existing.getId(), returnedId,
+                "the row of this submission is rewritten, not duplicated");
+        ArgumentCaptor<Result> saved = ArgumentCaptor.forClass(Result.class);
+        Mockito.verify(f.results()).save(saved.capture());
+        assertEquals(new BigDecimal("7.50"), saved.getValue().getScore());
+        assertTrue(saved.getValue().getLatest());
+        // Old evidence describes another run (own ids/port), so it is cleared first.
+        Mockito.verify(f.steps()).deleteByResultId(existing.getId());
+        Mockito.verify(f.steps(), Mockito.times(1)).save(Mockito.any(StepResult.class));
+    }
+
+    /** Duplicates already in the table collapse back to one on the next report. */
+    @Test
+    void createResult_existingDuplicatesOfSameRun_retired() {
+        Fixture f = fixture();
+        UUID submissionId = UUID.randomUUID();
+        UUID planId = UUID.randomUUID();
+        Result oldest = Result.builder().submissionId(submissionId).scope(ResultScope.PLAN)
+                .planId(planId).score(new BigDecimal("1.00")).status(ResultStatus.DONE)
+                .latest(false).build();
+        oldest.setId(UUID.randomUUID());
+        Result older = Result.builder().submissionId(submissionId).scope(ResultScope.PLAN)
+                .planId(planId).score(new BigDecimal("2.00")).status(ResultStatus.DONE)
+                .latest(true).build();
+        older.setId(UUID.randomUUID());
+        Result newest = Result.builder().submissionId(submissionId).scope(ResultScope.PLAN)
+                .planId(planId).score(new BigDecimal("3.00")).status(ResultStatus.DONE)
+                .latest(false).build();
+        newest.setId(UUID.randomUUID());
+        Mockito.when(f.results().findBySubmissionIdOrderByCreatedAtAsc(submissionId))
+                .thenReturn(List.of(oldest, older, newest));
+
+        CreateResultRequest req = request(planId);
+        req.setSubmissionId(submissionId);
+        UUID returnedId = f.service().createResult(req);
+
+        assertEquals(newest.getId(), returnedId);
+        assertFalse(oldest.getDeletedAt() == null, "older duplicate retired");
+        assertFalse(older.getDeletedAt() == null, "older duplicate retired");
+        assertTrue(newest.getDeletedAt() == null, "the newest row survives");
+    }
+
     @Test
     void createResult_missingIds_rejected() {
         Fixture f = fixture();

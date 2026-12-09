@@ -485,7 +485,7 @@ public class ResultService {
      */
     @Transactional(readOnly = true)
     public List<ResultResponse> getBySubmissionId(UUID submissionId) {
-        return resultRepository.findBySubmissionId(submissionId).stream()
+        return resultRepository.findBySubmissionIdOrderByCreatedAtAsc(submissionId).stream()
                 .map(result -> toResponse(result,
                         stepResultRepository.findByResultId(result.getId())))
                 .toList();
@@ -542,16 +542,22 @@ public class ResultService {
     }
 
     /**
-     * Persists one grading report from executor-service. Demotes the previous
-     * latest row(s) so reads keep working, then inserts the new result plus
-     * its step rows. Returns the new result id.
+     * Persists one grading report from executor-service. One row per
+     * (submission, scope, plan): a re-grade of the same submission REPLACES the
+     * previous row instead of adding one.
      *
-     * <p>A whole-assignment ({@code FULL}) run supersedes every per-plan
-     * latest row of the same (student, assignment) — its single row already
-     * aggregates all plans, so keeping an older per-plan latest would
-     * double-count it in the average (2026-10-10: exercise 5.00 for a 10).
-     * A single-plan run demotes only its own plan scope, leaving sibling
-     * plans untouched.
+     * <p>Review: 2026-12-08 — a submission graded six times (each run re-ran the
+     * plan, e.g. after a failed attempt was reset) left six rows for one plan, and
+     * the student's result page sums the rows of a submission as if each were a
+     * different plan: 9.00 x 6 rendered as 54.00/60.00. The submission id is the
+     * identity of a report, so extra rows are duplicates by definition, whatever
+     * produced them (reset, reaper re-enqueue, or a retried POST).
+     *
+     * <p>A whole-assignment ({@code FULL}) run supersedes every per-plan latest row
+     * of the same (student, assignment) — its single row already aggregates all
+     * plans, so keeping an older per-plan latest would double-count it in the
+     * average (2026-10-10: exercise 5.00 for a 10). A single-plan run demotes only
+     * its own plan scope, leaving sibling plans untouched.
      */
     @Transactional
     public UUID createResult(CreateResultRequest request) {
@@ -568,36 +574,7 @@ public class ResultService {
             throw new IllegalArgumentException("Unknown result status: " + request.getStatus());
         }
         ResultScope scope = request.getPlanId() == null ? ResultScope.FULL : ResultScope.PLAN;
-        List<Result> previous = scope == ResultScope.FULL
-                ? resultRepository.findByStudentIdAndAssignmentIdAndLatestTrue(
-                        request.getStudentId(), request.getAssignmentId())
-                : resultRepository.findByStudentIdAndAssignmentIdAndPlanIdAndLatestTrue(
-                        request.getStudentId(), request.getAssignmentId(), request.getPlanId());
-        for (Result old : previous) {
-            old.setLatest(false);
-        }
-        // Flush the demotion BEFORE inserting: Hibernate flushes entity INSERTs
-        // before UPDATEs within one transaction, so without this the new
-        // latest=true row hits idx_results_latest while the old one is still
-        // true → 409 on every same-scope regrade (executor then drops the
-        // report silently as a 4xx). Review: 2026-10-12, Postman capture found it.
-        resultRepository.saveAllAndFlush(previous);
-
-        Result result = resultRepository.save(Result.builder()
-                .submissionId(request.getSubmissionId())
-                .assignmentId(request.getAssignmentId())
-                .studentId(request.getStudentId())
-                .planId(request.getPlanId())
-                .scope(scope)
-                .planWeight(request.getPlanWeight())
-                .score(request.getScore())
-                .maxScore(request.getMaxScore() != null
-                        ? request.getMaxScore() : new BigDecimal("10.00"))
-                .status(status)
-                .summaryLog(request.getSummaryLog())
-                .latest(true)
-                .completedAt(java.time.OffsetDateTime.now())
-                .build());
+        Result result = replaceOrInsert(request, scope, status);
         if (request.getStepResults() != null) {
             for (CreateResultRequest.StepResultItem item : request.getStepResults()) {
                 StepType stepType;
@@ -639,5 +616,129 @@ public class ResultService {
             }
         }
         return result.getId();
+    }
+
+    /**
+     * The row a report belongs to: same submission, same scope, same plan.
+     * Updates it in place when it exists, otherwise inserts a new one.
+     *
+     * <p>Review: 2026-12-08 — a submission that was graded several times (each run
+     * carries its own step evidence, e.g. a fresh container port) produced one row
+     * per run. Reads of that submission then stacked them: the FE totals every row
+     * of a submission, so six 9.00 rows showed 54.00/60.00.
+     *
+     * <p>Step rows of the replaced attempt are deleted first: the previous attempt's
+     * evidence describes requests that no longer belong to the score (its extracted
+     * ids, ports and bodies are from another run) and keeping both sets would make
+     * the detail table show steps twice.
+     *
+     * <p>Two unique indexes meet in this method, and each is owned by exactly one
+     * mechanism:
+     * <ul>
+     *   <li>{@code uk_results_submission_scope_plan} (V9) is owned by the
+     *       {@code sameRun} lookup: one live row per (submission, scope, plan). The
+     *       newest row is rewritten in place and older duplicates are retired.</li>
+     *   <li>{@code idx_results_latest} (V2) is owned by
+     *       {@link #demoteLatestRivals}: at most one latest row per (student,
+     *       assignment, plan). It flushes the demotion before the promoted row is
+     *       written, because Hibernate flushes INSERTs before UPDATEs within one
+     *       transaction.</li>
+     * </ul>
+     *
+     * <p>Review: 2026-12-09, code review (non-blocking) — the demotion used to run
+     * in {@link #createResult} as a second lifecycle before this method, so a
+     * report demoted and then re-promoted the same row. It now lives here, and the
+     * promoted row is excluded from its own demotion.
+     */
+    private Result replaceOrInsert(CreateResultRequest request, ResultScope scope, ResultStatus status) {
+        java.time.OffsetDateTime now = java.time.OffsetDateTime.now();
+        BigDecimal maxScore = request.getMaxScore() != null
+                ? request.getMaxScore() : new BigDecimal("10.00");
+
+        List<Result> sameRun = resultRepository
+                .findBySubmissionIdOrderByCreatedAtAsc(request.getSubmissionId()).stream()
+                .filter(r -> r.getScope() == scope)
+                .filter(r -> scope == ResultScope.FULL
+                        ? r.getPlanId() == null
+                        : java.util.Objects.equals(r.getPlanId(), request.getPlanId()))
+                .toList();
+
+        Result result;
+        if (sameRun.isEmpty()) {
+            demoteLatestRivals(request, scope, null);
+            result = resultRepository.save(Result.builder()
+                    .submissionId(request.getSubmissionId())
+                    .assignmentId(request.getAssignmentId())
+                    .studentId(request.getStudentId())
+                    .planId(request.getPlanId())
+                    .scope(scope)
+                    .planWeight(request.getPlanWeight())
+                    .score(request.getScore())
+                    .maxScore(maxScore)
+                    .status(status)
+                    .summaryLog(request.getSummaryLog())
+                    .latest(true)
+                    .completedAt(now)
+                    .build());
+        } else {
+            // Keep the newest row and retire any older duplicate so the row count of
+            // this (submission, scope, plan) collapses back to one on the next report.
+            result = sameRun.get(sameRun.size() - 1);
+            for (Result stale : sameRun.subList(0, sameRun.size() - 1)) {
+                stale.setLatest(false);
+                stale.setDeletedAt(now);
+                resultRepository.save(stale);
+            }
+            demoteLatestRivals(request, scope, result.getId());
+            result.setScore(request.getScore());
+            result.setMaxScore(maxScore);
+            result.setStatus(status);
+            result.setSummaryLog(request.getSummaryLog());
+            if (request.getPlanWeight() != null) {
+                result.setPlanWeight(request.getPlanWeight());
+            }
+            result.setCompletedAt(now);
+            result.setLatest(true);
+            result = resultRepository.save(result);
+            stepResultRepository.deleteByResultId(result.getId());
+        }
+        return result;
+    }
+
+    /**
+     * Frees the latest slot guarded by {@code idx_results_latest} before this
+     * report's row takes it.
+     *
+     * <p>A {@code FULL} report supersedes every per-plan latest row of the same
+     * (student, assignment): its single row already aggregates all plans, so
+     * keeping an older per-plan latest would double-count it in the average
+     * (2026-10-10: exercise 5.00 for a 10). A single-plan run demotes only its own
+     * plan scope, leaving sibling plans untouched.
+     *
+     * <p>The flush is load-bearing: Hibernate flushes entity INSERTs before
+     * UPDATEs within one transaction, so without it a new latest=true row hits
+     * idx_results_latest while the old one is still true → 409 on every
+     * same-scope regrade (executor then drops the report silently as a 4xx).
+     * Review: 2026-10-12, Postman capture found it.
+     *
+     * @param promotedId row that will hold the latest slot, excluded from the
+     *                   demotion (null when the report inserts a new row)
+     */
+    private void demoteLatestRivals(CreateResultRequest request, ResultScope scope, UUID promotedId) {
+        List<Result> latest = scope == ResultScope.FULL
+                ? resultRepository.findByStudentIdAndAssignmentIdAndLatestTrue(
+                        request.getStudentId(), request.getAssignmentId())
+                : resultRepository.findByStudentIdAndAssignmentIdAndPlanIdAndLatestTrue(
+                        request.getStudentId(), request.getAssignmentId(), request.getPlanId());
+        List<Result> rivals = latest.stream()
+                .filter(r -> promotedId == null || !promotedId.equals(r.getId()))
+                .toList();
+        if (rivals.isEmpty()) {
+            return;
+        }
+        for (Result rival : rivals) {
+            rival.setLatest(false);
+        }
+        resultRepository.saveAllAndFlush(rivals);
     }
 }
