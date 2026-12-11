@@ -45,6 +45,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -1354,14 +1355,24 @@ public class GradingOrchestrator
     }
 
     /**
-     * Turns stored per-assertion verdicts into one readable line, e.g.
-     * {@code "status: expected 201, got 404; contains: expected ok, got err"}.
-     * Blank/unparseable input returns null so the summary's generic
-     * {@code "assertion failed"} fallback keeps working and one weird blob can
-     * never break a whole report.
+     * Turns stored per-assertion verdicts into a readable block, one verdict per
+     * line, e.g. {@code "status: expected 201, got 404\ncontains: expected ok, got err"}.
+     * Newlines instead of {@code "; "} so the FE (which renders errorMessage with
+     * {@code pre-wrap}) shows each failed check as its own sentence — the joined
+     * single line read like one merged blob. Review: 2026-12-11, user report.
+     * Verdicts have internal whitespace collapsed so a verdict containing newlines
+     * (a contains-actual body) still occupies exactly one line. Blank/unparseable
+     * input returns null so the summary's generic {@code "assertion failed"}
+     * fallback keeps working and one weird blob can never break a whole report.
      *
      * <p>Review: 2026-10-10, phase A1 verbose logs.
      */
+    /** Collapses internal whitespace so one verdict always occupies one line. */
+    private String oneLine(String text)
+    {
+        return text == null ? "" : text.replaceAll("\\s+", " ").trim();
+    }
+
     private String joinFailedVerdicts(String assertionJson)
     {
         if (assertionJson == null || assertionJson.isBlank())
@@ -1375,7 +1386,12 @@ public class GradingOrchestrator
             {
                 return null;
             }
-            List<String> failed = new ArrayList<>();
+            // Two distinct checks can fail with a byte-identical verdict (e.g. two
+            // integer columns both "expected int4, got integer"): repeating the same
+            // line reads like a re-grade glitch to the lecturer, so keep the first
+            // occurrence only. Review: 2026-12-11, user report — "Lỗi" showed the same
+            // verdict twice.
+            Set<String> seen = new LinkedHashSet<>();
             for (JsonNode d : details)
             {
                 if (d.path("passed").asBoolean(false))
@@ -1397,20 +1413,21 @@ public class GradingOrchestrator
                         EvidenceRedactor.redact(d.path("message").asString()));
                 if (!kind.isEmpty() && (!expected.isEmpty() || !actual.isEmpty()))
                 {
-                    failed.add(kind + ": expected " + expected + ", got " + actual);
+                    seen.add(oneLine(kind + ": expected " + expected + ", got " + actual));
                 }
                 else if (!message.isEmpty())
                 {
-                    failed.add(message);
+                    seen.add(oneLine(message));
                 }
             }
-            if (failed.isEmpty())
+            if (seen.isEmpty())
             {
                 return null;
             }
-            String joined = failed.size() <= 5 ? String.join("; ", failed)
-                    : String.join("; ", failed.subList(0, 5))
-                            + "; …(" + (failed.size() - 5) + " more)";
+            List<String> failed = new ArrayList<>(seen);
+            String joined = failed.size() <= 5 ? String.join("\n", failed)
+                    : String.join("\n", failed.subList(0, 5))
+                            + "\n…(" + (failed.size() - 5) + " more)";
             return EvidenceRedactor.redact(joined);
         }
         catch (Exception e)

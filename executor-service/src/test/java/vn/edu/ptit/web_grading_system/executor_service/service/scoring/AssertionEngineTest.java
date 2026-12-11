@@ -231,4 +231,33 @@ class AssertionEngineTest {
         assertTrue(engine.evaluateHttp(200, "{\"date\":\"28/10/2026\"}", mapper.readTree(cfg), vars).get(0).isPassed());
         assertFalse(engine.evaluateHttp(200, "{\"date\":\"not-a-date\"}", mapper.readTree(cfg), vars).get(0).isPassed());
     }
+
+    // Review: 2026-12-11, user report — the CRUD assignment's steps were authored with
+    // BOTH expected_status and a status entry in assertions[]; every status verdict was
+    // duplicated in the details table and the summary line ("status: expected 401, got
+    // 200" twice). Identical verdicts collapse to one; different ones stay.
+    @Test
+    void duplicateStatusVerdicts_collapseToOne() {
+        String cfg = """
+                {"expected_status":401,
+                 "assertions":[{"kind":"status","equals":401},
+                               {"kind":"json_path","path":"$.id"}]}""";
+        List<AssertionDetail> r = engine.evaluateHttp(401, "{\"id\":\"b1\"}", mapper.readTree(cfg), vars);
+        assertEquals(2, r.size());
+        assertEquals(1, r.stream().filter(d -> "status".equals(d.getKind())).count());
+        assertTrue(r.stream().allMatch(AssertionDetail::isPassed));
+    }
+
+    @Test
+    void differentStatusExpectations_bothStay() {
+        String cfg = """
+                {"expected_status":200,
+                 "assertions":[{"kind":"status","equals":201}]}""";
+        // 200 matches expected_status and misses the array's 201 — two different
+        // verdicts, neither is a duplicate of the other.
+        List<AssertionDetail> r = engine.evaluateHttp(200, "{}", mapper.readTree(cfg), vars);
+        assertEquals(2, r.size());
+        assertTrue(r.get(0).isPassed());
+        assertFalse(r.get(1).isPassed());
+    }
 }
