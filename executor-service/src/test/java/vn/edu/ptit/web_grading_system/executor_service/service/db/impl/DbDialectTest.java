@@ -87,6 +87,19 @@ class DbDialectTest {
         assertTrue(pg.sameType("timetz", "time with time zone"));
     }
 
+    // Review: 2026-12-11, user report — lecturers write PG's internal aliases
+    // (what \d and pg_type show) while information_schema reports long forms, so
+    // every int4 column failed COLUMN_EXISTS against "integer". False negative.
+    @Test
+    void postgresSameType_normalizesInternalAliases() {
+        assertTrue(pg.sameType("int4", "integer"));
+        assertTrue(pg.sameType("int8", "bigint"));
+        assertTrue(pg.sameType("int2", "smallint"));
+        assertTrue(pg.sameType("float4", "real"));
+        assertTrue(pg.sameType("INT4", "integer"));
+        assertTrue(pg.sameType(" int4 ", "integer"));
+    }
+
     @Test
     void postgresSameType_differentTypes_notEqual() {
         assertFalse(pg.sameType("varchar", "integer"));

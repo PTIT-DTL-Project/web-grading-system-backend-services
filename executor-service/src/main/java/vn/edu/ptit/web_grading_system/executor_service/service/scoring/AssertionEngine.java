@@ -16,7 +16,9 @@ import vn.edu.ptit.web_grading_system.executor_service.util.GsonStructureCompara
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 @Component
 public class AssertionEngine
@@ -90,7 +92,33 @@ public class AssertionEngine
             };
             results.add(detail);
         }
-        return results;
+        return dropDuplicateVerdicts(results);
+    }
+
+    /**
+     * A step whose config carries BOTH {@code expected_status} and a {@code status}
+     * entry in {@code assertions[]} (the deployed steps of the CRUD assignment were
+     * authored that way — the editor exposes both inputs) produced the same verdict
+     * twice: the "Chi tiết kiểm tra" table repeated every status check and the
+     * summary line read "status: expected 401, got 200" two times. Drop later
+     * verdicts identical in (kind, expected, actual, passed, message) — verdicts
+     * that genuinely differ (two status checks with different expected values) stay.
+     * Review: 2026-12-11, user report — "step result bị lặp".
+     */
+    private static List<AssertionDetail> dropDuplicateVerdicts(List<AssertionDetail> verdicts)
+    {
+        Set<String> seen = new LinkedHashSet<>();
+        List<AssertionDetail> distinct = new ArrayList<>();
+        for (AssertionDetail verdict : verdicts)
+        {
+            String key = verdict.getKind() + "|" + verdict.getExpected() + "|"
+                    + verdict.getActual() + "|" + verdict.isPassed() + "|" + verdict.getMessage();
+            if (seen.add(key))
+            {
+                distinct.add(verdict);
+            }
+        }
+        return distinct;
     }
 
     private AssertionDetail checkStatus(tools.jackson.databind.JsonNode assertion, int actualStatus)

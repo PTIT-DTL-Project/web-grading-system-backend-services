@@ -384,7 +384,7 @@ class GradingOrchestratorTest {
         ResultServiceClient.StepResultItem item =
                 invokeStepItem(aPlan(), aStep(), aResult("{}", verdicts), false, false, null);
 
-        assertEquals("status: expected 201, got 404; contains: expected ok, got err",
+        assertEquals("status: expected 201, got 404\ncontains: expected ok, got err",
                 item.getErrorMessage());
     }
 
@@ -1282,5 +1282,36 @@ class GradingOrchestratorTest {
         assertTrue(report.getSummary().contains("Passed 0/1 steps"));
     }
 
-}
+    // Review: 2026-12-11, user report — two distinct checks (two integer columns,
+    // same wrong type) produced a byte-identical verdict twice; the joined line
+    // looked like a retry glitch. Keep the first occurrence only.
+    @Test
+    void stepItem_failedVerdictsDeduplicated() throws Exception {
+        String verdicts = """
+                [{"kind":"COLUMN_EXISTS","expected":"int4","actual":"integer","passed":false},
+                 {"kind":"COLUMN_EXISTS","expected":"int4","actual":"integer","passed":false},
+                 {"kind":"COLUMN_EXISTS","expected":"varchar","actual":"integer","passed":false}]""";
 
+        ResultServiceClient.StepResultItem item =
+                invokeStepItem(aPlan(), aStep(), aResult("{}", verdicts), false, false, null);
+
+        assertEquals("COLUMN_EXISTS: expected int4, got integer\nCOLUMN_EXISTS: expected varchar, got integer",
+                item.getErrorMessage());
+    }
+
+    // Review: 2026-12-11, user report — verdicts joined with "; " merged every failed
+    // check into one blob; each verdict now gets its own line, and whitespace inside
+    // a verdict (a contains-actual body) collapses so the one-line-per-check shape holds.
+    @Test
+    void stepItem_failedVerdicts_oneLineEach() throws Exception {
+        String verdicts = """
+                [{"kind":"contains","expected":"ok","actual":"line1\\nline2","passed":false},
+                 {"kind":"status","expected":200,"actual":500,"passed":false}]""";
+
+        ResultServiceClient.StepResultItem item =
+                invokeStepItem(aPlan(), aStep(), aResult("{}", verdicts), false, false, null);
+
+        assertEquals("contains: expected ok, got line1 line2\nstatus: expected 200, got 500",
+                item.getErrorMessage());
+    }
+}

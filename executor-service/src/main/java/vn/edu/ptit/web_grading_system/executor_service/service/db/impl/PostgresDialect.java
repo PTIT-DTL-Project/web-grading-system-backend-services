@@ -99,6 +99,15 @@ public class PostgresDialect implements DbDialect
             case "character" -> "char";
             case "time without time zone" -> "time";
             case "time with time zone" -> "timetz";
+            // Review: 2026-12-11, user report — lecturers write PG's internal aliases
+            // (int4/int8/int2/float4, what "\d table" and pg_type show) while
+            // information_schema reports the long forms (integer/bigint/smallint/real),
+            // so every integer column failed COLUMN_EXISTS as "expected int4, got
+            // integer" — a false negative on a perfectly matching schema.
+            case "int2" -> "smallint";
+            case "int4" -> "integer";
+            case "int8" -> "bigint";
+            case "float4" -> "real";
             default -> t;
         };
     }
