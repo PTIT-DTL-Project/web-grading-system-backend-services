@@ -26,6 +26,8 @@ public class ExplanationLlmClient {
     private final ChatModel chatModel;
     private final ChatClient chatClient;
     private final int maxCompletionTokens;
+    /** Where calls go, for failure logs — never contains the API key. */
+    private final String targetDescription;
 
     public ExplanationLlmClient(AiExplanationModelProperties props,
                                @Qualifier("explanationChatModel") ChatModel chatModel) {
@@ -35,6 +37,16 @@ public class ExplanationLlmClient {
         this.chatModel = chatModel;
         this.chatClient = ChatClient.create(chatModel);
         this.maxCompletionTokens = props.maxCompletionTokensOrDefault(4096);
+        // Review: 2026-12-12, user report — the explanation calls kept failing and the
+        // logs said nothing about WHERE they pointed; surface the effective endpoint
+        // config once at startup. The API key is never printed — only configured/missing.
+        this.targetDescription = "provider=" + props.provider()
+                + ", baseUrl=" + normalizedBaseUrl + "/chat/completions"
+                + ", model=" + props.modelName()
+                + ", maxCompletionTokens=" + maxCompletionTokens;
+        log.info("Explanation LLM target: {}", targetDescription);
+        log.info("Explanation LLM api key: {}",
+                isOfflineMode() ? "MISSING/dummy (offline mode, explanations disabled)" : "configured");
     }
 
     public boolean isOfflineMode() {
@@ -81,7 +93,7 @@ public class ExplanationLlmClient {
                     .call()
                     .content();
             if (raw == null || raw.isBlank()) {
-                log.warn("LLM returned empty content for structured entity (explanation)");
+                log.warn("LLM returned empty content for structured entity (explanation) — {}", targetDescription);
                 return null;
             }
             String cleaned = cleanRaw(raw);
@@ -99,11 +111,12 @@ public class ExplanationLlmClient {
                         .call()
                         .entity(entityClass);
             } catch (Exception ex) {
-                log.warn("Explanation entity parse failed after clean: {}", ex.getMessage());
+                log.warn("Explanation entity parse failed after clean: {} — {}", ex.getMessage(), targetDescription);
                 return null;
             }
         } catch (Exception e) {
-            log.warn("LLM returned empty or unparseable content for structured entity (explanation): {}", e.getMessage());
+            log.warn("LLM returned empty or unparseable content for structured entity (explanation): {} — {}",
+                    e.getMessage(), targetDescription);
             return null;
         }
     }
@@ -124,7 +137,9 @@ public class ExplanationLlmClient {
         } catch (AiProviderException e) {
             throw e;
         } catch (Exception e) {
-            throw new AiProviderException(e);
+            // Target context rides the exception so the caller's WARN names the exact
+            // endpoint/provider that failed (still keyless).
+            throw new AiProviderException(e, targetDescription);
         }
     }
 }
