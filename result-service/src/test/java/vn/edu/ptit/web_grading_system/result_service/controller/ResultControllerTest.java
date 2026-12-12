@@ -150,13 +150,13 @@ class ResultControllerTest {
                         .requestBody("{\"title\":\"X\"}")
                         .score(new BigDecimal("1.00"))
 
-                        .passed(true)
+                        .passed(false)
                         .skipped(false)
                         .weight(1)
                         .assertionDetails("[{\"kind\":\"status\",\"equals\":201}]")
                         .expectedValue("{\"status\":201,\"body_equals\":{\"id\":\"abc\"}}")
                         .actualValue("{\"id\":\"abc\"}")
-                        .errorMessage("assertion failed")
+                        .errorMessage("status: expected 201, got 400\nfield_equals: expected Nam Cao, got ")
                         .durationMs(100)
                         .responseStatus(201)
                         .build()))
@@ -182,19 +182,57 @@ class ResultControllerTest {
         assertEquals("{\"title\":\"X\"}", step.getRequestBody());
         assertEquals(new BigDecimal("1.00"), step.getScore());
 
-        assertTrue(step.getPassed());
+        assertFalse(step.getPassed());
         assertFalse(step.getSkipped());
 
-        // Answer key + machinery stay stripped (Review: 2026-12-12, Pullfrog P1 —
-        // raw expectedResult/verdict messages quote exact expected values).
+        // The whole answer key is LECTURER-ONLY (Review: 2026-12-12, user decision):
+        // the check table, the stored expected_result JSON and the verdict text all
+        // quote the same expected values, so none of them may reach a student.
         assertNull(step.getAssertionDetails(), "assertionDetails must be stripped for student");
-        assertNull(step.getErrorMessage(), "errorMessage must be stripped for student");
+        assertNull(step.getExpectedValue(), "expectedValue must be stripped for student");
+        assertNull(step.getErrorMessage(), "verdict-derived errorMessage must be stripped for student");
+        // Their own output stays so they can compare with their implementation.
+        assertEquals("{\"id\":\"abc\"}", step.getActualValue());
+        // Machinery stays stripped
         assertNull(step.getExtractedVars(), "extractedVars must be stripped for student");
         assertNull(step.getDbQueryLogs(), "dbQueryLogs must be stripped for student");
         assertNull(step.getStackTrace(), "stackTrace must be stripped for student");
-        // expectedValue survives only as the sanitized status-only expectation
-        assertEquals("{\"status\":201}", step.getExpectedValue());
-        assertEquals("{\"id\":\"abc\"}", step.getActualValue());
+    }
+
+    @Test
+    void getBySubmission_keepsTechnicalErrorMessage_forStudent() {
+        ResultService service = Mockito.mock(ResultService.class);
+        UUID submissionId = UUID.randomUUID();
+        UUID studentId = UUID.fromString("00000000-0000-0000-0000-000000000001");
+
+        // Infrastructure failures carry no expectation, so hiding them would only
+        // leave the student with a bare red cross. Review: 2026-12-12.
+        List<ResultResponse> payload = List.of(ResultResponse.builder()
+                .submissionId(submissionId)
+                .studentId(studentId)
+                .score(new BigDecimal("0.00"))
+                .steps(List.of(StepResultResponse.builder()
+                        .id(UUID.randomUUID())
+                        .stepOrder(1)
+                        .stepName("POST /api/books")
+                        .stepType("DB_QUERY")
+                        .passed(false)
+                        .skipped(false)
+                        .weight(1)
+                        .actualValue("timeout")
+                        .errorMessage("request timed out")
+                        .durationMs(5000)
+                        .build()))
+                .build());
+        Mockito.when(service.getBySubmissionId(submissionId)).thenReturn(payload);
+
+        ResponseEntity<List<ResultResponse>> response =
+                new ResultController(service).getBySubmission(submissionId, studentId.toString());
+
+        assertEquals(200, response.getStatusCode().value());
+        StepResultResponse step = response.getBody().get(0).getSteps().get(0);
+        assertEquals("request timed out", step.getErrorMessage());
+        assertEquals("timeout", step.getActualValue());
     }
 
     @Test
@@ -273,13 +311,13 @@ class ResultControllerTest {
                 .requestUrl("/api/v1/books/${id}")
                 .requestBody("{\"title\":\"X\"}")
                 .score(new BigDecimal("8.00"))
-                .passed(true)
+                .passed(false)
                 .skipped(false)
                 .weight(1)
                 .assertionDetails("[{\"kind\":\"status\",\"equals\":201}]")
                 .expectedValue("{\"status\":201,\"body_equals\":{\"id\":\"abc\"}}")
                 .actualValue("{\"id\":\"abc\"}")
-                .errorMessage("assertion failed")
+                .errorMessage("status: expected 201, got 400")
                 .durationMs(100)
                 .responseStatus(201)
                 .build();
@@ -323,26 +361,19 @@ class ResultControllerTest {
         assertEquals("{\"title\":\"X\"}", resultStep.getRequestBody());
         assertEquals(new BigDecimal("8.00"), resultStep.getScore());
 
-        assertTrue(resultStep.getPassed());
+        assertFalse(resultStep.getPassed());
 
-        // Answer key + machinery stay stripped (Review: 2026-12-12, Pullfrog P1).
+        // Check table, stored expectation and verdict text are all LECTURER-ONLY.
         assertNull(resultStep.getAssertionDetails(), "assertionDetails must be stripped for student");
-        assertNull(resultStep.getErrorMessage(), "errorMessage must be stripped for student");
+        assertNull(resultStep.getExpectedValue(), "expectedValue must be stripped for student");
+        assertNull(resultStep.getErrorMessage(), "verdict-derived errorMessage must be stripped for student");
+        // Their own output is preserved.
+        assertEquals("{\"id\":\"abc\"}", resultStep.getActualValue());
+        // Machinery stays stripped
         assertNull(resultStep.getExtractedVars(), "extractedVars must be stripped for student");
         assertNull(resultStep.getDbQueryLogs(), "dbQueryLogs must be stripped for student");
         assertNull(resultStep.getStackTrace(), "stackTrace must be stripped for student");
-        // expectedValue survives only as the sanitized status-only expectation
-        assertEquals("{\"status\":201}", resultStep.getExpectedValue());
-        assertEquals("{\"id\":\"abc\"}", resultStep.getActualValue());
     }
 
-    @Test
-    void sanitizeExpected_keepsStatusOnly() {
-        assertEquals("{\"status\":200}",
-                ResultController.sanitizeExpected("{\"status\":200,\"body_equals\":{\"id\":1}}"));
-        assertNull(ResultController.sanitizeExpected("{\"row_count\":5,\"columns\":[\"id\"]}"));
-        assertNull(ResultController.sanitizeExpected("not json"));
-        assertNull(ResultController.sanitizeExpected(null));
-        assertNull(ResultController.sanitizeExpected("  "));
-    }
+
 }

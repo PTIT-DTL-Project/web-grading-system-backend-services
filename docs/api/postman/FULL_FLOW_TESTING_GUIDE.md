@@ -404,14 +404,15 @@ X-User-Roles: LECTURER
 Expected `200` (lecturer, deep-link): raw `ResultResponse[]` (one row per plan scope) with
 `steps[]`, `assertionDetails`, `actualValue`/`expectedValue`, `requestUrl`/`requestBody`,
 `extractedVars`, `summaryLog`. The FE renders it as the lecturer detail card. **Students
-calling the same endpoint (or the self-view endpoints) receive a stripped step payload**
-(Review: 2026-12-12, Pullfrog P1 — two sensitivity tiers): kept = `score`, `maxScore`,
-`passed`, `skipped`, `weight`, `durationMs`, `responseStatus`, `requestUrl`, `requestBody`,
-`actualValue` (own output, redacted+20KB-capped), and `expectedValue` **sanitized to the
-expected HTTP status only** (`{"status":201}`) — the raw expectedResult JSON and verdict
-messages are the answer key, so `assertionDetails`, raw `expectedValue`, `errorMessage`,
-`summaryLog` (row), `dbQueryLogs`, `stackTrace`, `extractedVars`, `peakMemoryMb`,
-`dbQueryCount` are removed.
+calling the same endpoint (or the self-view endpoints) receive a filtered step payload**
+(Review: 2026-12-12, final user decision): kept = `score`, `maxScore`, `passed`, `skipped`,
+`weight`, `durationMs`, `responseStatus`, `requestUrl`, `requestBody`, `actualValue`
+(their own output), and technical `errorMessage` (e.g. `"request timed out"`);
+removed = `assertionDetails` (the Kiểm tra/Kỳ vọng/Thực tế table is lecturer-only),
+`expectedValue` (the stored `expected_result` JSON), any `errorMessage` quoting an
+expectation (`"status: expected 201, got 400"`, `"field_equals: expected Nam Cao,
+got"`), `extractedVars`, `dbQueryLogs`, `stackTrace`, `summaryLog` (row). Students
+must not tailor output to the checks.
 An unowned assignment is unreachable here — the lecturer passes course-service's 404 owner
 check in §5.4 before navigating to this URL, so no additional ownership gate is needed in
 result-service.

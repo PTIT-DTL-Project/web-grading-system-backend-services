@@ -15,13 +15,12 @@ import vn.edu.ptit.web_grading_system.result_service.dto.response.ResultResponse
 import vn.edu.ptit.web_grading_system.result_service.dto.response.StepResultResponse;
 import vn.edu.ptit.web_grading_system.result_service.service.ResultService;
 import vn.edu.ptit.web_grading_system.result_service.util.annotation.ApiMessage;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
  * Public read API (routed via gateway). Empty list while the submission is
@@ -33,6 +32,10 @@ import java.util.UUID;
 public class ResultController {
 
     private final ResultService resultService;
+
+    /** Marks text that quotes a check's expected value; see {@link #mentionsExpectedValue}. */
+    private static final Pattern EXPECTATION_WORD =
+            Pattern.compile("\\bexpected\\b", Pattern.CASE_INSENSITIVE);
 
     @GetMapping("/{submissionId}")
     @ApiMessage("Results fetched")
@@ -56,13 +59,12 @@ public class ResultController {
         if (!isLecturer && !results.stream().allMatch(r -> callerId.equals(r.getStudentId()))) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Not owner of submission");
         }
-        // Strip sensitive step details for students (Review: 2026-12-12, user request —
-        // relaxed scope, then re-tightened on clarification): students see WHAT each
-        // step demanded at description level — expected result text, failure message,
-        // their own actual output — but NOT `assertionDetails`, whose expected/actual
-        // pairs carry the precise answer key (exact json_path, full body_equals JSON,
-        // DB columns/rows). Machinery stays hidden too: extractedVars (token capture),
-        // DB query logs, stack traces.
+        // Strip the answer key for students (Review: 2026-12-12, user decision —
+        // "cái đấy chỉ có giảng viên xem được thôi"): no expected values from any
+        // field — assertionDetails, expectedValue or the verdict text in errorMessage
+        // — because a student who reads them tailors the output instead of
+        // implementing the API. Their own request/response and pass/fail stay;
+        // grading machinery (extractedVars, DB logs, stack traces) stays hidden too.
         if (!isLecturer) {
             results = stripSensitiveStepDetails(results);
         }
@@ -109,11 +111,14 @@ public class ResultController {
     }
 
     /**
-     * Strips sensitive per-step fields from result rows before returning to students.
-     * Keeps score/status/passed/skipped/weight, request evidence, the expected-result
-     * description, error message and the student's own actual output (Review:
-     * 2026-12-12, user request). Still stripped: assertionDetails (its expected/actual
-     * pairs are the precise answer key), extractedVars, DB query logs, stack traces.
+     * Strips the lecturer's answer key from result rows before returning to students.
+     * Keeps score/status/passed/skipped/weight, request evidence and the student's own
+     * actual output (Review: 2026-12-12, user decision). Stripped: assertionDetails
+     * (the per-check expected/actual table), every expectedValue (the stored
+     * expected_result JSON is the grader's answer), any errorMessage that quotes an
+     * expected value (see {@link #mentionsExpectedValue}), plus extractedVars, DB
+     * query logs and stack traces (grading internals). Students still get the
+     * outcome-level facts: pass/fail, score, response status and their own response.
      */
     private List<ResultResponse> stripSensitiveStepDetails(List<ResultResponse> results) {
         List<ResultResponse> sanitized = new ArrayList<>(results.size());
@@ -133,12 +138,20 @@ public class ResultController {
                             // call and what body to send.
                             .requestUrl(s.getRequestUrl())
                             .requestBody(s.getRequestBody())
-                            // Expectations + own output (Review: 2026-12-12, Pullfrog P1 —
-                            // raw expectedResult IS the answer key for body_equals/json_path
-                            // steps, and errorMessage verdicts quote exact expected values).
-                            // Students get a sanitized expectation (status only) + their own
-                            // redacted output; everything machine-precise stays stripped.
-                            .expectedValue(sanitizeExpected(s.getExpectedValue()))
+                            // Review: 2026-12-12, user decision — the per-check answer key is
+                            // LECTURER-ONLY: if students saw each check's expected value they
+                            // would tailor their output to match instead of implementing
+                            // correctly. assertionDetails is that table; expectedValue is the
+                            // raw expected_result JSON and therefore the same answer key in
+                            // another field (course-service's StudentStepResponse already
+                            // omits it for the same reason); errorMessage is the joined failed
+                            // verdicts, i.e. "kind: expected X, got Y" in prose. A literal
+                            // "expected" means the text quotes the answer, so drop the message
+                            // — technical failures ("request timed out", "DB step SQL error")
+                            // carry no expectation and stay visible.
+                            .expectedValue(null)
+                            .errorMessage(mentionsExpectedValue(s.getErrorMessage())
+                                    ? null : s.getErrorMessage())
                             .actualValue(s.getActualValue())
                             .score(s.getScore())
                             .passed(s.getPassed())
@@ -170,32 +183,22 @@ public class ResultController {
         return sanitized;
     }
 
-    /** Jackson mapper for parsing the lecturer-authored expectedResult JSON. */
-    private static final ObjectMapper EXPECTED_JSON = new ObjectMapper();
-
     /**
-     * Review: 2026-12-12, Pullfrog P1 — the executor copies the lecturer's raw
-     * expectedResult JSON into step_results.expected_value unredacted; for
-     * body_equals/json_path/field_equals steps that IS the exact answer. The
-     * student-facing version keeps only the expected HTTP status — the one
-     * expectation the product decided students must see ("mong đợi 200") — and
-     * drops everything machine-precise (body shapes, json paths, DB columns,
-     * row counts). Null/blank or unparseable input yields null.
+     * True when a step's error text quotes the lecturer's expected value.
+     *
+     * <p>GradingOrchestrator#joinFailedVerdicts builds errorMessage as
+     * {@code "<kind>: expected <expected>, got <actual>"} per failed check, and the
+     * assertion messages use "Expected status N but got M" — either way the word
+     * "expected" marks the answer key in prose. The sanitizer drops the whole message
+     * rather than one line: a multi-failure message is a single sentence about the
+     * checks, and a partial line still tells the student exactly what to change.
+     *
+     * <p>Review: 2026-12-12, re-audit against real rows (426/5462 step_results carried
+     * "expected ... got ..." containing answers such as "field_equals: expected Nam Cao"
+     * — the check table was hidden but the same values were still readable here).
      */
-    static String sanitizeExpected(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return null;
-        }
-        try {
-            JsonNode node = EXPECTED_JSON.readTree(raw);
-            if (node.isObject() && node.hasNonNull("status")
-                    && node.get("status").canConvertToInt()) {
-                return EXPECTED_JSON.writeValueAsString(
-                        EXPECTED_JSON.createObjectNode().put("status", node.get("status").asInt()));
-            }
-            return null;
-        } catch (Exception ex) {
-            return null;
-        }
+    private static boolean mentionsExpectedValue(String errorMessage) {
+        return errorMessage != null
+                && EXPECTATION_WORD.matcher(errorMessage).find();
     }
 }
