@@ -2,6 +2,7 @@ package vn.edu.ptit.web_grading_system.ai_assistant_service.service;
 
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
+import tools.jackson.databind.ObjectMapper;
 import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
@@ -23,6 +24,8 @@ public class ExplanationLlmClient {
     private static final Pattern THINK_PATTERN = Pattern.compile("(?s)<think>.*?</think>");
 
     private final String apiKey;
+    /** Jackson 3 mapper for parsing the model's JSON locally (see generateEntity). */
+    private final ObjectMapper objectMapper = new ObjectMapper();
     private final ChatModel chatModel;
     private final ChatClient chatClient;
     private final int maxCompletionTokens;
@@ -101,24 +104,46 @@ public class ExplanationLlmClient {
             if (cleaned == null || cleaned.isBlank()) {
                 return null;
             }
+            // Review: 2026-12-12, user report — this used to make a SECOND LLM call
+            // (.call().entity(...)) just to re-format JSON the model had already
+            // produced; that round-trip came back empty ("No content to map due to
+            // end-of-input") and failed the whole explanation. Parse the JSON locally
+            // instead — deterministic, half the tokens, no second failure point.
             try {
-                return chatClient.prompt()
-                        .system(systemPrompt)
-                        .user("Return ONLY valid JSON matching the schema. Use this JSON content:\n" + cleaned)
-                        .options(OpenAiChatOptions.builder()
-                                .responseFormat(jsonFormat)
-                                .maxCompletionTokens(Math.max(512, maxCompletionTokens / 2)))
-                        .call()
-                        .entity(entityClass);
+                return objectMapper.readValue(cleaned, entityClass);
             } catch (Exception ex) {
-                log.warn("Explanation entity parse failed after clean: {} — {}", ex.getMessage(), targetDescription);
+                log.warn("Explanation entity parse failed locally (len={}): {} — {}",
+                        cleaned.length(), ex.getMessage(), targetDescription);
                 return null;
             }
         } catch (Exception e) {
-            log.warn("LLM returned empty or unparseable content for structured entity (explanation): {} — {}",
-                    e.getMessage(), targetDescription);
+            log.warn("LLM call failed for structured entity (explanation): {} — {}",
+                    describeFailure(e), targetDescription);
             return null;
         }
+    }
+
+    /**
+     * Review: 2026-12-12, user report — Spring AI 2.0.2 wraps provider errors in
+     * generic messages ("Request failed" from OpenAIIoException is a network-level
+     * failure: DNS/TLS/timeout/reset, NOT an HTTP status error), so the WARN alone
+     * was undiagnosable. Walk the cause chain and surface class names + messages
+     * (capped) so the real cause — connection refused, timeout, HTTP status, body —
+     * lands in the log. The chain never contains the API key.
+     */
+    private static String describeFailure(Exception e) {
+        StringBuilder sb = new StringBuilder();
+        Throwable cur = e;
+        for (int depth = 0; cur != null && depth < 6; depth++) {
+            if (depth > 0) sb.append(" <- ");
+            sb.append(cur.getClass().getSimpleName());
+            String msg = cur.getMessage();
+            if (msg != null && !msg.isBlank()) {
+                sb.append('(').append(msg, 0, Math.min(msg.length(), 200)).append(')');
+            }
+            cur = cur.getCause() == cur ? null : cur.getCause();
+        }
+        return sb.toString();
     }
 
     public String generateStrictCompletion(String systemPrompt, String userPrompt) {
@@ -137,9 +162,9 @@ public class ExplanationLlmClient {
         } catch (AiProviderException e) {
             throw e;
         } catch (Exception e) {
-            // Target context rides the exception so the caller's WARN names the exact
-            // endpoint/provider that failed (still keyless).
-            throw new AiProviderException(e, targetDescription);
+            // Target context + cause chain ride the exception so the caller's WARN
+            // names the exact endpoint/provider and root cause (still keyless).
+            throw new AiProviderException(e, targetDescription + "; cause: " + describeFailure(e));
         }
     }
 }
