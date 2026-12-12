@@ -185,11 +185,16 @@ class ResultControllerTest {
         assertTrue(step.getPassed());
         assertFalse(step.getSkipped());
 
-        // Sensitive fields stripped
+        // Internal machinery + answer key stay stripped (Review: 2026-12-12 —
+        // assertionDetails carries precise expected/actual pairs = answer key).
         assertNull(step.getAssertionDetails(), "assertionDetails must be stripped for student");
-        assertNull(step.getExpectedValue(), "expectedValue must be stripped for student");
-        assertNull(step.getActualValue(), "actualValue must be stripped for student");
-        assertNull(step.getErrorMessage(), "errorMessage must be stripped for student");
+        assertNull(step.getExtractedVars(), "extractedVars must be stripped for student");
+        assertNull(step.getDbQueryLogs(), "dbQueryLogs must be stripped for student");
+        assertNull(step.getStackTrace(), "stackTrace must be stripped for student");
+        // Description-level expectation + own output preserved
+        assertEquals("{\"id\":\"abc\"}", step.getExpectedValue());
+        assertEquals("{\"id\":\"abc\"}", step.getActualValue());
+        assertEquals("assertion failed", step.getErrorMessage());
     }
 
     @Test
@@ -320,9 +325,13 @@ class ResultControllerTest {
 
         assertTrue(resultStep.getPassed());
 
+        // Internal machinery + answer key stay stripped (Review: 2026-12-12).
         assertNull(resultStep.getAssertionDetails(), "assertionDetails must be stripped for student");
-        assertNull(resultStep.getExpectedValue(), "expectedValue must be stripped for student");
-        assertNull(resultStep.getActualValue(), "actualValue must be stripped for student");
-        assertNull(resultStep.getErrorMessage(), "errorMessage must be stripped for student");
+        assertNull(resultStep.getExtractedVars(), "extractedVars must be stripped for student");
+        assertNull(resultStep.getDbQueryLogs(), "dbQueryLogs must be stripped for student");
+        assertNull(resultStep.getStackTrace(), "stackTrace must be stripped for student");
+        assertEquals("{\"id\":\"abc\"}", resultStep.getExpectedValue());
+        assertEquals("{\"id\":\"abc\"}", resultStep.getActualValue());
+        assertEquals("assertion failed", resultStep.getErrorMessage());
     }
 }

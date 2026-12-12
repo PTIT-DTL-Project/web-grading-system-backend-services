@@ -54,10 +54,13 @@ public class ResultController {
         if (!isLecturer && !results.stream().allMatch(r -> callerId.equals(r.getStudentId()))) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Not owner of submission");
         }
-        // Strip sensitive step details for students: assertion details reveal the
-        // expected answer (expected_status, json_path, field_equals, contains, etc.),
-        // expectedValue/actualValue reveal the correct output, and stack traces/logs
-        // leak internal debugging information.
+        // Strip sensitive step details for students (Review: 2026-12-12, user request —
+        // relaxed scope, then re-tightened on clarification): students see WHAT each
+        // step demanded at description level — expected result text, failure message,
+        // their own actual output — but NOT `assertionDetails`, whose expected/actual
+        // pairs carry the precise answer key (exact json_path, full body_equals JSON,
+        // DB columns/rows). Machinery stays hidden too: extractedVars (token capture),
+        // DB query logs, stack traces.
         if (!isLecturer) {
             results = stripSensitiveStepDetails(results);
         }
@@ -105,9 +108,10 @@ public class ResultController {
 
     /**
      * Strips sensitive per-step fields from result rows before returning to students.
-     * Keeps score/maxScore/status/passed/skipped/weight which are safe to show,
-     * but removes assertion details, expected/actual values, error messages and
-     * internal debugging logs that would reveal grading answers or internals.
+     * Keeps score/status/passed/skipped/weight, request evidence, the expected-result
+     * description, error message and the student's own actual output (Review:
+     * 2026-12-12, user request). Still stripped: assertionDetails (its expected/actual
+     * pairs are the precise answer key), extractedVars, DB query logs, stack traces.
      */
     private List<ResultResponse> stripSensitiveStepDetails(List<ResultResponse> results) {
         List<ResultResponse> sanitized = new ArrayList<>(results.size());
@@ -123,10 +127,16 @@ public class ResultController {
                             .stepName(s.getStepName())
                             .stepType(s.getStepType())
                             .planId(s.getPlanId())
-                            // Students need requestUrl and requestBody to know what endpoint
-                            // to call and what body to send.
+                            // Request evidence: students need to know what endpoint to
+                            // call and what body to send.
                             .requestUrl(s.getRequestUrl())
                             .requestBody(s.getRequestBody())
+                            // Expectations + own output: description-level only (Review:
+                            // 2026-12-12, user clarification) — assertionDetails stays
+                            // stripped: its expected/actual pairs are the answer key.
+                            .expectedValue(s.getExpectedValue())
+                            .errorMessage(s.getErrorMessage())
+                            .actualValue(s.getActualValue())
                             .score(s.getScore())
                             .passed(s.getPassed())
                             .skipped(s.getSkipped())
