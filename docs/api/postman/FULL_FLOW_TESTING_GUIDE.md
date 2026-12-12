@@ -404,11 +404,14 @@ X-User-Roles: LECTURER
 Expected `200` (lecturer, deep-link): raw `ResultResponse[]` (one row per plan scope) with
 `steps[]`, `assertionDetails`, `actualValue`/`expectedValue`, `requestUrl`/`requestBody`,
 `extractedVars`, `summaryLog`. The FE renders it as the lecturer detail card. **Students
-calling the same endpoint (or the self-view endpoints) receive a stripped step payload**: safe
-fields like `score`, `maxScore`, `passed`, `skipped`, `weight`, `durationMs`, `responseStatus`,
-`requestUrl`, `requestBody`, `planId` are kept, but `assertionDetails`, `expectedValue`,
-`actualValue`, `errorMessage`, `summaryLog` (row), `dbQueryLogs`, `stackTrace`, `extractedVars`,
-`peakMemoryMb`, `dbQueryCount` are removed to avoid leaking grading answers/internals (PR #83).
+calling the same endpoint (or the self-view endpoints) receive a stripped step payload**
+(Review: 2026-12-12, Pullfrog P1 — two sensitivity tiers): kept = `score`, `maxScore`,
+`passed`, `skipped`, `weight`, `durationMs`, `responseStatus`, `requestUrl`, `requestBody`,
+`actualValue` (own output, redacted+20KB-capped), and `expectedValue` **sanitized to the
+expected HTTP status only** (`{"status":201}`) — the raw expectedResult JSON and verdict
+messages are the answer key, so `assertionDetails`, raw `expectedValue`, `errorMessage`,
+`summaryLog` (row), `dbQueryLogs`, `stackTrace`, `extractedVars`, `peakMemoryMb`,
+`dbQueryCount` are removed.
 An unowned assignment is unreachable here — the lecturer passes course-service's 404 owner
 check in §5.4 before navigating to this URL, so no additional ownership gate is needed in
 result-service.
