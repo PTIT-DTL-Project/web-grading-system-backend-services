@@ -15,6 +15,8 @@ import vn.edu.ptit.web_grading_system.result_service.dto.response.ResultResponse
 import vn.edu.ptit.web_grading_system.result_service.dto.response.StepResultResponse;
 import vn.edu.ptit.web_grading_system.result_service.service.ResultService;
 import vn.edu.ptit.web_grading_system.result_service.util.annotation.ApiMessage;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -131,11 +133,12 @@ public class ResultController {
                             // call and what body to send.
                             .requestUrl(s.getRequestUrl())
                             .requestBody(s.getRequestBody())
-                            // Expectations + own output: description-level only (Review:
-                            // 2026-12-12, user clarification) — assertionDetails stays
-                            // stripped: its expected/actual pairs are the answer key.
-                            .expectedValue(s.getExpectedValue())
-                            .errorMessage(s.getErrorMessage())
+                            // Expectations + own output (Review: 2026-12-12, Pullfrog P1 —
+                            // raw expectedResult IS the answer key for body_equals/json_path
+                            // steps, and errorMessage verdicts quote exact expected values).
+                            // Students get a sanitized expectation (status only) + their own
+                            // redacted output; everything machine-precise stays stripped.
+                            .expectedValue(sanitizeExpected(s.getExpectedValue()))
                             .actualValue(s.getActualValue())
                             .score(s.getScore())
                             .passed(s.getPassed())
@@ -165,5 +168,34 @@ public class ResultController {
                     .build());
         }
         return sanitized;
+    }
+
+    /** Jackson mapper for parsing the lecturer-authored expectedResult JSON. */
+    private static final ObjectMapper EXPECTED_JSON = new ObjectMapper();
+
+    /**
+     * Review: 2026-12-12, Pullfrog P1 — the executor copies the lecturer's raw
+     * expectedResult JSON into step_results.expected_value unredacted; for
+     * body_equals/json_path/field_equals steps that IS the exact answer. The
+     * student-facing version keeps only the expected HTTP status — the one
+     * expectation the product decided students must see ("mong đợi 200") — and
+     * drops everything machine-precise (body shapes, json paths, DB columns,
+     * row counts). Null/blank or unparseable input yields null.
+     */
+    static String sanitizeExpected(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            JsonNode node = EXPECTED_JSON.readTree(raw);
+            if (node.isObject() && node.hasNonNull("status")
+                    && node.get("status").canConvertToInt()) {
+                return EXPECTED_JSON.writeValueAsString(
+                        EXPECTED_JSON.createObjectNode().put("status", node.get("status").asInt()));
+            }
+            return null;
+        } catch (Exception ex) {
+            return null;
+        }
     }
 }
