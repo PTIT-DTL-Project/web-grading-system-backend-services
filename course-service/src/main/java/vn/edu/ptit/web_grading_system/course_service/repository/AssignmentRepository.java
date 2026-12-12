@@ -26,11 +26,17 @@ public interface AssignmentRepository extends JpaRepository<Assignment, UUID> {
 
     boolean existsByIdAndPublished(UUID id, boolean published);
 
-    // Uniqueness of title scoped to the owner (not the class): a lecturer cannot
-    // reuse the same title across graded and practice assignments.
-    boolean existsByOwnerIdAndTitleIgnoreCase(UUID ownerId, String title);
+    // Review: 2026-12-12, user request — duplicate titles are rejected per scope,
+    // not per lecturer: a GRADED assignment's title only needs to be unique inside
+    // its own class (different classes may reuse the same title), while PRACTICE
+    // exercises belong to no class and stay unique within the owner's library.
+    boolean existsByClassIdAndTitleIgnoreCaseAndPurpose(UUID classId, String title, AssignmentPurpose purpose);
 
-    boolean existsByOwnerIdAndTitleIgnoreCaseAndIdNot(UUID ownerId, String title, UUID id);
+    boolean existsByClassIdAndTitleIgnoreCaseAndPurposeAndIdNot(UUID classId, String title, AssignmentPurpose purpose, UUID id);
+
+    boolean existsByOwnerIdAndTitleIgnoreCaseAndPurpose(UUID ownerId, String title, AssignmentPurpose purpose);
+
+    boolean existsByOwnerIdAndTitleIgnoreCaseAndPurposeAndIdNot(UUID ownerId, String title, AssignmentPurpose purpose, UUID id);
 
     /**
      * Owner-scoped listing with optional combinable filters. Sorted oldest-last.

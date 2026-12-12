@@ -67,10 +67,49 @@ class AssignmentServiceTest {
                         .build()));
     }
 
+    // Review: 2026-12-12, Pullfrog P2 — lock in the scoping: the same title must be
+    // reusable across DIFFERENT classes (GRADED) and PRACTICE duplicates must be
+    // owner-scoped (classId is null there, so class scoping is impossible).
+    @Test
+    void create_sameTitleInDifferentClass_passesDuplicateGate() {
+        UUID otherClass = UUID.randomUUID();
+        // Same lecturer reuses the title in another class: the duplicate check must
+        // query the OTHER class, and no other class may report a duplicate.
+        Mockito.when(assignmentRepo.existsByClassIdAndTitleIgnoreCaseAndPurpose(
+                        otherClass, "Lab 01 Docker", AssignmentPurpose.GRADED))
+                .thenReturn(false);
+        Mockito.when(classRepo.findByIdAndOwnerId(otherClass, OWNER))
+                .thenReturn(Optional.of(CourseClass.builder().build()));
+        Mockito.when(assignmentRepo.save(Mockito.any())).thenAnswer(inv -> inv.getArgument(0));
+        Mockito.when(mapper.toResponse(Mockito.any()))
+                .thenReturn(AssignmentResponse.builder().title("Lab 01 Docker").build());
+
+        CreateAssignmentRequest req = createRequest(GradingStrategy.STUDENT_DOCKER_COMPOSE);
+        req.setClassId(otherClass);
+        assertEquals("Lab 01 Docker", service.create(OWNER, req).getTitle());
+    }
+
+    @Test
+    void create_duplicatePracticeTitle_ownerScoped() {
+        // PRACTICE has classId null: duplicate check runs per OWNER + PRACTICE purpose.
+        Mockito.when(assignmentRepo.existsByOwnerIdAndTitleIgnoreCaseAndPurpose(
+                        OWNER, "Lab 01 Docker", AssignmentPurpose.PRACTICE))
+                .thenReturn(true);
+
+        CreateAssignmentRequest req = createRequest(GradingStrategy.STUDENT_DOCKER_COMPOSE);
+        req.setPurpose(AssignmentPurpose.PRACTICE);
+        req.setClassId(null);
+
+        BadRequestException e = assertThrows(BadRequestException.class,
+                () -> service.create(OWNER, req));
+        assertEquals("Practice exercise 'Lab 01 Docker' already exists", e.getMessage());
+    }
+
     @Test
     void create_trimsTitle_andPersistsUnpublished() {
         stubOwnedClass();
-        Mockito.when(assignmentRepo.existsByOwnerIdAndTitleIgnoreCase(OWNER, "Lab 01 Docker"))
+        Mockito.when(assignmentRepo.existsByClassIdAndTitleIgnoreCaseAndPurpose(
+                        CLASS_ID, "Lab 01 Docker", AssignmentPurpose.GRADED))
                 .thenReturn(false);
         Mockito.when(mapper.toResponse(Mockito.any())).thenReturn(AssignmentResponse.builder().build());
 
@@ -86,12 +125,13 @@ class AssignmentServiceTest {
     @Test
     void create_duplicateTitleInSameClass_throwsDescriptive400() {
         stubOwnedClass();
-        Mockito.when(assignmentRepo.existsByOwnerIdAndTitleIgnoreCase(OWNER, "Lab 01 Docker"))
+        Mockito.when(assignmentRepo.existsByClassIdAndTitleIgnoreCaseAndPurpose(
+                        CLASS_ID, "Lab 01 Docker", AssignmentPurpose.GRADED))
                 .thenReturn(true);
 
         BadRequestException e = assertThrows(BadRequestException.class,
                 () -> service.create(OWNER, createRequest(GradingStrategy.STUDENT_DOCKER_COMPOSE)));
-        assertEquals("Assignment 'Lab 01 Docker' already exists", e.getMessage());
+        assertEquals("Assignment 'Lab 01 Docker' already exists in this class", e.getMessage());
         Mockito.verify(assignmentRepo, Mockito.never()).save(Mockito.any());
     }
 
@@ -107,7 +147,8 @@ class AssignmentServiceTest {
     @Test
     void create_lecturerStrategyRequiresTemplate() {
         stubOwnedClass();
-        Mockito.when(assignmentRepo.existsByOwnerIdAndTitleIgnoreCase(Mockito.any(), Mockito.any()))
+        Mockito.when(assignmentRepo.existsByClassIdAndTitleIgnoreCaseAndPurpose(
+                        Mockito.any(), Mockito.any(), Mockito.any()))
                 .thenReturn(false);
 
         CreateAssignmentRequest req = createRequest(GradingStrategy.LECTURER_DOCKER_COMPOSE);
@@ -134,7 +175,8 @@ class AssignmentServiceTest {
     @Test
     void update_duplicateTitleExcludingSelf_throws400() {
         stubOwnedAssignment(false);
-        Mockito.when(assignmentRepo.existsByOwnerIdAndTitleIgnoreCaseAndIdNot(OWNER, "Dup", ASSIGNMENT_ID))
+        Mockito.when(assignmentRepo.existsByClassIdAndTitleIgnoreCaseAndPurposeAndIdNot(
+                        CLASS_ID, "Dup", AssignmentPurpose.GRADED, ASSIGNMENT_ID))
                 .thenReturn(true);
 
         assertThrows(BadRequestException.class,

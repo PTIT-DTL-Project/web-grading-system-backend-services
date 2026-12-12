@@ -154,7 +154,7 @@ class ResultControllerTest {
                         .skipped(false)
                         .weight(1)
                         .assertionDetails("[{\"kind\":\"status\",\"equals\":201}]")
-                        .expectedValue("{\"id\":\"abc\"}")
+                        .expectedValue("{\"status\":201,\"body_equals\":{\"id\":\"abc\"}}")
                         .actualValue("{\"id\":\"abc\"}")
                         .errorMessage("assertion failed")
                         .durationMs(100)
@@ -185,11 +185,16 @@ class ResultControllerTest {
         assertTrue(step.getPassed());
         assertFalse(step.getSkipped());
 
-        // Sensitive fields stripped
+        // Answer key + machinery stay stripped (Review: 2026-12-12, Pullfrog P1 —
+        // raw expectedResult/verdict messages quote exact expected values).
         assertNull(step.getAssertionDetails(), "assertionDetails must be stripped for student");
-        assertNull(step.getExpectedValue(), "expectedValue must be stripped for student");
-        assertNull(step.getActualValue(), "actualValue must be stripped for student");
         assertNull(step.getErrorMessage(), "errorMessage must be stripped for student");
+        assertNull(step.getExtractedVars(), "extractedVars must be stripped for student");
+        assertNull(step.getDbQueryLogs(), "dbQueryLogs must be stripped for student");
+        assertNull(step.getStackTrace(), "stackTrace must be stripped for student");
+        // expectedValue survives only as the sanitized status-only expectation
+        assertEquals("{\"status\":201}", step.getExpectedValue());
+        assertEquals("{\"id\":\"abc\"}", step.getActualValue());
     }
 
     @Test
@@ -217,7 +222,7 @@ class ResultControllerTest {
                         .skipped(false)
                         .weight(1)
                         .assertionDetails("[{\"kind\":\"status\",\"equals\":201}]")
-                        .expectedValue("{\"id\":\"abc\"}")
+                        .expectedValue("{\"status\":201,\"body_equals\":{\"id\":\"abc\"}}")
                         .actualValue("{\"id\":\"abc\"}")
                         .errorMessage("assertion failed")
                         .durationMs(100)
@@ -244,7 +249,7 @@ class ResultControllerTest {
             // Lecturer sees everything including sensitive fields
             assertEquals("/api/v1/books/${id}", step.getRequestUrl());
             assertEquals("[{\"kind\":\"status\",\"equals\":201}]", step.getAssertionDetails());
-            assertEquals("{\"id\":\"abc\"}", step.getExpectedValue());
+            assertEquals("{\"status\":201,\"body_equals\":{\"id\":\"abc\"}}", step.getExpectedValue());
             assertEquals("{\"id\":\"abc\"}", step.getActualValue());
             assertEquals("assertion failed", step.getErrorMessage());
         } finally {
@@ -272,7 +277,7 @@ class ResultControllerTest {
                 .skipped(false)
                 .weight(1)
                 .assertionDetails("[{\"kind\":\"status\",\"equals\":201}]")
-                .expectedValue("{\"id\":\"abc\"}")
+                .expectedValue("{\"status\":201,\"body_equals\":{\"id\":\"abc\"}}")
                 .actualValue("{\"id\":\"abc\"}")
                 .errorMessage("assertion failed")
                 .durationMs(100)
@@ -320,9 +325,24 @@ class ResultControllerTest {
 
         assertTrue(resultStep.getPassed());
 
+        // Answer key + machinery stay stripped (Review: 2026-12-12, Pullfrog P1).
         assertNull(resultStep.getAssertionDetails(), "assertionDetails must be stripped for student");
-        assertNull(resultStep.getExpectedValue(), "expectedValue must be stripped for student");
-        assertNull(resultStep.getActualValue(), "actualValue must be stripped for student");
         assertNull(resultStep.getErrorMessage(), "errorMessage must be stripped for student");
+        assertNull(resultStep.getExtractedVars(), "extractedVars must be stripped for student");
+        assertNull(resultStep.getDbQueryLogs(), "dbQueryLogs must be stripped for student");
+        assertNull(resultStep.getStackTrace(), "stackTrace must be stripped for student");
+        // expectedValue survives only as the sanitized status-only expectation
+        assertEquals("{\"status\":201}", resultStep.getExpectedValue());
+        assertEquals("{\"id\":\"abc\"}", resultStep.getActualValue());
+    }
+
+    @Test
+    void sanitizeExpected_keepsStatusOnly() {
+        assertEquals("{\"status\":200}",
+                ResultController.sanitizeExpected("{\"status\":200,\"body_equals\":{\"id\":1}}"));
+        assertNull(ResultController.sanitizeExpected("{\"row_count\":5,\"columns\":[\"id\"]}"));
+        assertNull(ResultController.sanitizeExpected("not json"));
+        assertNull(ResultController.sanitizeExpected(null));
+        assertNull(ResultController.sanitizeExpected("  "));
     }
 }

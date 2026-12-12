@@ -72,14 +72,21 @@ public class AssignmentService {
         }
 
         String title = request.getTitle().trim();
-        // Review: 2026-10-26, practice-exercises feature
-        // Title uniqueness is owner-scoped across BOTH purposes (GRADED and PRACTICE), not per-class, so a
-        // lecturer cannot reuse the same title for a graded exercise and a practice exercise.
-        if (assignmentRepository.existsByOwnerIdAndTitleIgnoreCase(ownerId, title)) {
-            log.warn("Duplicate assignment creation rejected: owner={}, title={}, purpose={}",
-                    ownerId, title, purpose);
+        // Review: 2026-10-26, practice-exercises feature; revised 2026-12-12 per user
+        // request — duplicate titles are rejected per scope, not per lecturer: a
+        // GRADED assignment's title must be unique only inside its own class
+        // (different classes may reuse the same title); PRACTICE exercises belong
+        // to no class and stay unique within the owner's library.
+        boolean duplicated = purpose == AssignmentPurpose.PRACTICE
+                ? assignmentRepository.existsByOwnerIdAndTitleIgnoreCaseAndPurpose(ownerId, title, AssignmentPurpose.PRACTICE)
+                : assignmentRepository.existsByClassIdAndTitleIgnoreCaseAndPurpose(classId, title, AssignmentPurpose.GRADED);
+        if (duplicated) {
+            log.warn("Duplicate assignment creation rejected: owner={}, classId={}, title={}, purpose={}",
+                    ownerId, classId, title, purpose);
             throw new BadRequestException(
-                    "Assignment '%s' already exists".formatted(title));
+                    purpose == AssignmentPurpose.PRACTICE
+                            ? "Practice exercise '%s' already exists".formatted(title)
+                            : "Assignment '%s' already exists in this class".formatted(title));
         }
         validateStrategy(request.getGradingStrategy(), request.getDockerComposeTemplate());
 
@@ -136,10 +143,17 @@ public class AssignmentService {
                         : assignment.getDockerComposeTemplate());
 
         String title = request.getTitle().trim();
-        // class_id cannot change, so effective class is always the stored one.
-        if (assignmentRepository.existsByOwnerIdAndTitleIgnoreCaseAndIdNot(ownerId, title, id)) {
+        // Review: 2026-12-12, user request — same scope rule as create: graded titles
+        // are unique per class, practice titles per owner. class_id cannot change, so
+        // the effective class is always the stored one.
+        boolean duplicated = assignment.getPurpose() == AssignmentPurpose.PRACTICE
+                ? assignmentRepository.existsByOwnerIdAndTitleIgnoreCaseAndPurposeAndIdNot(ownerId, title, AssignmentPurpose.PRACTICE, id)
+                : assignmentRepository.existsByClassIdAndTitleIgnoreCaseAndPurposeAndIdNot(assignment.getClassId(), title, AssignmentPurpose.GRADED, id);
+        if (duplicated) {
             throw new BadRequestException(
-                    "Assignment '%s' already exists".formatted(title));
+                    assignment.getPurpose() == AssignmentPurpose.PRACTICE
+                            ? "Practice exercise '%s' already exists".formatted(title)
+                            : "Assignment '%s' already exists in this class".formatted(title));
         }
         GradingStrategy strategy = request.getGradingStrategy() != null
                 ? request.getGradingStrategy()

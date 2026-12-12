@@ -15,6 +15,8 @@ import vn.edu.ptit.web_grading_system.result_service.dto.response.ResultResponse
 import vn.edu.ptit.web_grading_system.result_service.dto.response.StepResultResponse;
 import vn.edu.ptit.web_grading_system.result_service.service.ResultService;
 import vn.edu.ptit.web_grading_system.result_service.util.annotation.ApiMessage;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -54,10 +56,13 @@ public class ResultController {
         if (!isLecturer && !results.stream().allMatch(r -> callerId.equals(r.getStudentId()))) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Not owner of submission");
         }
-        // Strip sensitive step details for students: assertion details reveal the
-        // expected answer (expected_status, json_path, field_equals, contains, etc.),
-        // expectedValue/actualValue reveal the correct output, and stack traces/logs
-        // leak internal debugging information.
+        // Strip sensitive step details for students (Review: 2026-12-12, user request —
+        // relaxed scope, then re-tightened on clarification): students see WHAT each
+        // step demanded at description level — expected result text, failure message,
+        // their own actual output — but NOT `assertionDetails`, whose expected/actual
+        // pairs carry the precise answer key (exact json_path, full body_equals JSON,
+        // DB columns/rows). Machinery stays hidden too: extractedVars (token capture),
+        // DB query logs, stack traces.
         if (!isLecturer) {
             results = stripSensitiveStepDetails(results);
         }
@@ -105,9 +110,10 @@ public class ResultController {
 
     /**
      * Strips sensitive per-step fields from result rows before returning to students.
-     * Keeps score/maxScore/status/passed/skipped/weight which are safe to show,
-     * but removes assertion details, expected/actual values, error messages and
-     * internal debugging logs that would reveal grading answers or internals.
+     * Keeps score/status/passed/skipped/weight, request evidence, the expected-result
+     * description, error message and the student's own actual output (Review:
+     * 2026-12-12, user request). Still stripped: assertionDetails (its expected/actual
+     * pairs are the precise answer key), extractedVars, DB query logs, stack traces.
      */
     private List<ResultResponse> stripSensitiveStepDetails(List<ResultResponse> results) {
         List<ResultResponse> sanitized = new ArrayList<>(results.size());
@@ -123,10 +129,17 @@ public class ResultController {
                             .stepName(s.getStepName())
                             .stepType(s.getStepType())
                             .planId(s.getPlanId())
-                            // Students need requestUrl and requestBody to know what endpoint
-                            // to call and what body to send.
+                            // Request evidence: students need to know what endpoint to
+                            // call and what body to send.
                             .requestUrl(s.getRequestUrl())
                             .requestBody(s.getRequestBody())
+                            // Expectations + own output (Review: 2026-12-12, Pullfrog P1 —
+                            // raw expectedResult IS the answer key for body_equals/json_path
+                            // steps, and errorMessage verdicts quote exact expected values).
+                            // Students get a sanitized expectation (status only) + their own
+                            // redacted output; everything machine-precise stays stripped.
+                            .expectedValue(sanitizeExpected(s.getExpectedValue()))
+                            .actualValue(s.getActualValue())
                             .score(s.getScore())
                             .passed(s.getPassed())
                             .skipped(s.getSkipped())
@@ -155,5 +168,34 @@ public class ResultController {
                     .build());
         }
         return sanitized;
+    }
+
+    /** Jackson mapper for parsing the lecturer-authored expectedResult JSON. */
+    private static final ObjectMapper EXPECTED_JSON = new ObjectMapper();
+
+    /**
+     * Review: 2026-12-12, Pullfrog P1 — the executor copies the lecturer's raw
+     * expectedResult JSON into step_results.expected_value unredacted; for
+     * body_equals/json_path/field_equals steps that IS the exact answer. The
+     * student-facing version keeps only the expected HTTP status — the one
+     * expectation the product decided students must see ("mong đợi 200") — and
+     * drops everything machine-precise (body shapes, json paths, DB columns,
+     * row counts). Null/blank or unparseable input yields null.
+     */
+    static String sanitizeExpected(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            JsonNode node = EXPECTED_JSON.readTree(raw);
+            if (node.isObject() && node.hasNonNull("status")
+                    && node.get("status").canConvertToInt()) {
+                return EXPECTED_JSON.writeValueAsString(
+                        EXPECTED_JSON.createObjectNode().put("status", node.get("status").asInt()));
+            }
+            return null;
+        } catch (Exception ex) {
+            return null;
+        }
     }
 }
