@@ -25,4 +25,10 @@ public interface RunRepository extends JpaRepository<Run, UUID> {
     int cancelActiveRun(@Param("id") UUID id, @Param("cancelled") RunStatus cancelled,
                         @Param("finishedAt") Instant finishedAt,
                         @Param("activeStatuses") List<RunStatus> activeStatuses);
+
+    /** Writes only usage_json, so it cannot overwrite a status another writer just set. */
+    @Modifying
+    @Transactional
+    @Query(value = "UPDATE ai_run SET usage_json = CAST(:usageJson AS jsonb) WHERE id = :id", nativeQuery = true)
+    int updateUsageJson(@Param("id") UUID id, @Param("usageJson") String usageJson);
 }

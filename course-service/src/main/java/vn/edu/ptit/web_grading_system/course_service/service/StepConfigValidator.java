@@ -432,14 +432,19 @@ public final class StepConfigValidator {
         jsonProp.put("description", "Expected JSON (for body_equals / body_structure)");
         itemProps.set("json", jsonProp);
 
-        // any_of sub-assertions recurse into this same assertion schema
+        items.set("properties", itemProps);
+
+        // any_of sub-assertions use the same assertion shape. Review: 2026-12-10 — this used to
+        // set `items` itself as its own descendant, a cyclic tree that made every serialization
+        // fail with "Document nesting depth (501)" (HTTP 500 on /capabilities and /config-schema,
+        // so the AI agent could never read the step schema). A snapshot taken before `assertions`
+        // is added describes one nested level; deeper levels stay unconstrained.
         ObjectNode subAssertionsProp = MAPPER.createObjectNode();
         subAssertionsProp.put("type", "array");
-        subAssertionsProp.put("description", "Sub-assertions for any_of (OR)");
-        subAssertionsProp.set("items", items);
+        subAssertionsProp.put("description", "Sub-assertions for any_of (OR); each item has the same shape as a top-level assertion");
+        subAssertionsProp.set("items", items.deepCopy());
         itemProps.set("assertions", subAssertionsProp);
 
-        items.set("properties", itemProps);
         node.set("items", items);
         return node;
     }

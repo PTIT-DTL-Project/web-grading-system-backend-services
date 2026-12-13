@@ -133,7 +133,8 @@ public class DomainApiTool implements AgentTool {
                     .header("X-User-Roles", role)
                     .header("X-User-Email", context.email() == null ? "" : context.email())
                     .header("X-Gateway-Secret", context.gatewaySecret() == null ? "" : context.gatewaySecret());
-            if (bodyRequired) request.contentType(MediaType.APPLICATION_JSON).body(mapper.writeValueAsString(args.path("payload")));
+            JsonNode body = name.equals("updateAssignment") ? withCurrentIdentity(args.path("payload"), variables, context) : args.path("payload");
+            if (bodyRequired) request.contentType(MediaType.APPLICATION_JSON).body(mapper.writeValueAsString(body));
             String raw = request.retrieve().body(String.class);
             JsonNode result = raw == null || raw.isBlank() ? mapper.createObjectNode().put("completed", true) : mapper.readTree(raw);
             if (result.has("data")) result = result.path("data");
@@ -155,6 +156,30 @@ public class DomainApiTool implements AgentTool {
         } catch (Exception e) {
             return ToolResult.error("DOMAIN_API_ERROR", "Không xác nhận được kết quả từ API: " + e.getMessage(), false);
         }
+    }
+
+    /**
+     * course-service's PUT /assignments/{id} keeps every omitted field except title and topic,
+     * which it requires. The model only sends what the lecturer asked to change, so both are
+     * read back from the current assignment here instead of being demanded from the model
+     * (which dropped topic and got a 400, or gave up). Review: 2026-12-13, chat eval T41/T42.
+     */
+    private JsonNode withCurrentIdentity(JsonNode payload, Map<String, Object> variables, AgentContext context) throws Exception {
+        ObjectNode merged = payload.isObject() ? ((ObjectNode) payload).deepCopy() : mapper.createObjectNode();
+        boolean needTitle = merged.path("title").asText("").isBlank();
+        boolean needTopic = merged.path("topic").asText("").isBlank();
+        if (!needTitle && !needTopic) return merged;
+        String raw = client.get().uri(builder -> builder.path(path).build(variables))
+                .header("X-User-Id", context.userId().toString())
+                .header("X-User-Roles", role)
+                .header("X-User-Email", context.email() == null ? "" : context.email())
+                .header("X-Gateway-Secret", context.gatewaySecret() == null ? "" : context.gatewaySecret())
+                .retrieve().body(String.class);
+        JsonNode current = mapper.readTree(raw == null ? "{}" : raw);
+        if (current.has("data")) current = current.path("data");
+        if (needTitle) merged.put("title", current.path("title").asText(""));
+        if (needTopic) merged.put("topic", current.path("topic").asText(""));
+        return merged;
     }
 
     private String rejectionMessage(org.springframework.web.client.HttpClientErrorException e) {
@@ -190,6 +215,9 @@ public class DomainApiTool implements AgentTool {
                                 ? (!args.path("payload").isObject() && !args.path("payload").isArray())
                                 : !args.path("payload").isObject())))) {
             return ToolResult.error("INVALID_ARGUMENTS", "payload không đúng cấu trúc JSON", false);
+        }
+        if (name.equals("updateAssignment") && args.path("payload").isEmpty()) {
+            return ToolResult.error("INVALID_ARGUMENTS", "payload cần ít nhất một trường muốn sửa", false);
         }
         if (name.equals("createTestQuestion")) {
             JsonNode plan = args.path("payload").path("plan");
@@ -666,9 +694,18 @@ public class DomainApiTool implements AgentTool {
             case "updateTestStep" -> Map.of("type", "object", "properties", Map.of(
                     "name", text, "description", text, "stepOrder", integer, "stepType", text,
                     "config", stepConfigSchema(), "weight", integer), "required", List.of("name"));
-            case "updateAssignment" -> Map.of("type", "object", "properties", Map.of(
-                    "title", text, "description", text, "classId", text, "gradingStrategy", text),
-                    "required", List.of("title"));
+            case "updateAssignment" -> {
+                Map<String, Object> props = new LinkedHashMap<>();
+                props.put("title", Map.of("type", "string", "description", "Tên mới; bỏ trống để giữ tên cũ"));
+                props.put("description", Map.of("type", "string", "description", "Mô tả (đề bài) mới"));
+                props.put("topic", Map.of("type", "string", "description", "Chủ đề mới; bỏ trống để giữ chủ đề cũ"));
+                props.put("gradingStrategy", text);
+                props.put("startupTimeoutMs", Map.of("type", "integer", "minimum", 1, "description", "Thời gian chờ khởi động, mili giây (60 giây = 60000)"));
+                props.put("executionTimeoutMs", Map.of("type", "integer", "minimum", 1, "description", "Thời gian chạy tối đa, mili giây (120 giây = 120000)"));
+                props.put("maxMemoryMb", Map.of("type", "integer", "minimum", 64, "description", "Giới hạn bộ nhớ, MB"));
+                props.put("maxCpu", Map.of("type", "number", "minimum", 0.1, "maximum", 16, "description", "Giới hạn CPU (số nhân)"));
+                yield Map.of("type", "object", "properties", props, "minProperties", 1);
+            }
             case "setScoreComponents" -> Map.of("type", "array", "items", Map.of("type", "object",
                     "properties", Map.of("type", text, "weight", Map.of("type", "number")),
                     "required", List.of("type", "weight")));

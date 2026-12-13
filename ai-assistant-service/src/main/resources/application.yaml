@@ -116,6 +116,9 @@ ai:
     max-completion-tokens: ${AI_EXPLAIN_MAX_COMPLETION_TOKENS:8092}
 
 agent:
+  timeline:
+    # true: hiển thị suy luận của model theo thời gian thực; false: chỉ hiện "AI đang xử lý" tới khi có câu trả lời.
+    stream-reasoning: ${AGENT_STREAM_REASONING:true}
   limits:
     max-model-steps: ${AGENT_MAX_MODEL_STEPS:8}
     max-tool-calls: ${AGENT_MAX_TOOL_CALLS:12}

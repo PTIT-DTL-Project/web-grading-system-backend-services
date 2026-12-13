@@ -265,4 +265,32 @@ class DomainApiToolTest {
         assertEquals(2, ((com.fasterxml.jackson.databind.node.ArrayNode) result.getData()).size());
         server.verify();
     }
+
+    @Test
+    void updateAssignmentSendsOnlyChangesAndKeepsCurrentTitleAndTopic() throws Exception {
+        RestClient.Builder builder = RestClient.builder().baseUrl("http://course.local");
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        UUID assignmentId = UUID.randomUUID();
+        server.expect(requestTo("http://course.local/api/v1/assignments/" + assignmentId))
+                .andExpect(method(org.springframework.http.HttpMethod.GET))
+                .andRespond(withSuccess("{\"data\":{\"title\":\"Bài cũ\",\"topic\":\"REST API\"}}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("http://course.local/api/v1/assignments/" + assignmentId))
+                .andExpect(method(org.springframework.http.HttpMethod.PUT))
+                .andExpect(jsonPath("$.title").value("Bài cũ"))
+                .andExpect(jsonPath("$.topic").value("REST API"))
+                .andExpect(jsonPath("$.maxMemoryMb").value(512))
+                .andRespond(withSuccess("{\"data\":{\"id\":\"" + assignmentId + "\"}}", MediaType.APPLICATION_JSON));
+        DomainApiTool tool = new DomainApiTool("updateAssignment", "Sửa bài tập", "ROLE_LECTURER", "PUT",
+                "/api/v1/assignments/{assignmentId}", new String[]{"assignmentId"}, new String[]{}, true, null, builder.build(), mapper);
+        AgentContext context = new AgentContext(UUID.randomUUID(), "", Set.of("ROLE_LECTURER"), UUID.randomUUID(), UUID.randomUUID(), "secret");
+
+        var schema = mapper.readTree(tool.getToolDefinition().inputSchema()).path("properties").path("payload");
+        assertFalse(schema.has("required"));
+        for (String k : java.util.List.of("topic", "executionTimeoutMs", "maxMemoryMb")) assertTrue(schema.path("properties").has(k), k);
+        assertEquals("INVALID_ARGUMENTS", tool.validateArguments(mapper.readTree("{\"assignmentId\":\"" + assignmentId + "\",\"payload\":{}}")).getCode());
+
+        ToolResult result = tool.execute(mapper.readTree("{\"assignmentId\":\"" + assignmentId + "\",\"payload\":{\"maxMemoryMb\":512}}"), context);
+        assertTrue(result.isSuccess(), result.getMessage());
+        server.verify();
+    }
 }

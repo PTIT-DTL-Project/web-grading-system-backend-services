@@ -579,4 +579,21 @@ class StepConfigValidatorTest {
         assertTrue(hasFrom);
         assertTrue(hasExpression);
     }
+
+    // Review: 2026-12-10 — assertionSchema() used to embed its own `items` node, a cyclic tree that
+    // made /capabilities and /config-schema fail with HTTP 500 (nesting depth 501).
+    @ParameterizedTest
+    @ValueSource(strings = {"HTTP_REQUEST", "DB_QUERY", "DB_SCHEMA_CHECK", "DB_MIGRATION"})
+    void schemasSerializeWithoutCycles(String type) {
+        ObjectMapper mapper = new ObjectMapper();
+        assertDoesNotThrow(() -> mapper.writeValueAsString(StepConfigValidator.generateSchema(StepType.valueOf(type))));
+    }
+
+    @Test
+    void capabilitiesSerializeAndDescribeNestedAssertions() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        JsonNode parsed = mapper.readTree(mapper.writeValueAsString(StepConfigValidator.capabilities()));
+        JsonNode nested = parsed.at("/schemas/HTTP_REQUEST/properties/assertions/items/properties/assertions/items/properties/kind");
+        assertTrue(nested.isObject(), "any_of sub-assertions should reuse the assertion item shape");
+    }
 }

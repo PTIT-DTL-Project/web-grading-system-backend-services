@@ -200,6 +200,187 @@ public class LlmClient {
         return fallback;
     }
 
+    /** The kind of object the user currently wants created; NONE for reads, questions and other actions. */
+    public enum CreationTarget { NONE, ASSIGNMENT, PLAN, PLAN_WITH_STEPS, STEP }
+
+    /**
+     * What the user wants created, read from the newest message together with the recent conversation.
+     * {@code task} restates the request standalone (so "tạo tiếp đi" carries the earlier task);
+     * {@code acceptsSuggestion} is true when the user accepts a template the assistant just proposed.
+     */
+    public record CreationIntent(CreationTarget target, String task, boolean acceptsSuggestion) {
+        public static final CreationIntent NONE = new CreationIntent(CreationTarget.NONE, "", false);
+    }
+
+    public CreationIntent classifyCreationIntent(String latestMessage, String recentConversation) {
+        if (isOfflineMode() || latestMessage == null || latestMessage.isBlank()) return CreationIntent.NONE;
+        String recent = recentConversation == null ? "" : recentConversation;
+        try {
+            Prompt prompt = new Prompt(List.of(
+                    new SystemMessage("You classify what the user of a web grading system currently wants to CREATE. "
+                            + "Read the newest user message together with the recent conversation: a short follow-up "
+                            + "such as 'ok', 'tạo tiếp đi', 'thêm nữa', 'làm hàng loạt' continues the task under discussion.\n"
+                            + "Objects: an ASSIGNMENT (bài tập) contains test plans; a test plan (câu kiểm tra, câu hỏi kiểm thử, câu N) "
+                            + "contains grading steps (bước chấm).\n"
+                            + "target is exactly one of:\n"
+                            + "- ASSIGNMENT: create a new assignment.\n"
+                            + "- PLAN: create one or more test plans without any grading steps.\n"
+                            + "- PLAN_WITH_STEPS: create one or more test plans together with their grading steps.\n"
+                            + "- STEP: add grading steps to a test plan that ALREADY exists.\n"
+                            + "- NONE: anything else (questions, reading or listing data, updates, deletes, cancelling).\n"
+                            + "task: the current request restated as one standalone sentence in the user's language, "
+                            + "naming the objects from the conversation; empty when target is NONE.\n"
+                            + "acceptsSuggestion: true only when the newest message accepts or asks to use a template or "
+                            + "proposal the assistant gave in its previous message.\n"
+                            + "Reply with only a JSON object: {\"target\":\"...\",\"task\":\"...\",\"acceptsSuggestion\":false}"),
+                    new UserMessage("Recent conversation:\n" + recent.substring(0, Math.min(recent.length(), 4000))
+                            + "\nNewest user message:\n" + latestMessage.substring(0, Math.min(latestMessage.length(), 1000)))));
+            AgentTrace.recordCurrent("model.request.creationIntent", Map.of("prompt", prompt.getContents()));
+            ChatResponse response = chatModel.call(prompt);
+            AgentTrace.recordCurrentReasoning(response);
+            String answer = response == null || response.getResult() == null || response.getResult().getOutput() == null
+                    ? "" : response.getResult().getOutput().getText();
+            AgentTrace.recordCurrent("model.response.creationIntent", Map.of("content", answer == null ? "" : answer));
+            return parseCreationIntent(answer);
+        } catch (Exception error) {
+            log.warn("Could not classify creation intent: {}", error.getMessage());
+            return CreationIntent.NONE;
+        }
+    }
+
+    static CreationIntent parseCreationIntent(String answer) {
+        if (answer == null) return CreationIntent.NONE;
+        int start = answer.indexOf('{');
+        int end = answer.lastIndexOf('}');
+        if (start < 0 || end <= start) return CreationIntent.NONE;
+        try {
+            JsonObject json = JsonParser.parseString(answer.substring(start, end + 1)).getAsJsonObject();
+            CreationTarget target = CreationTarget.valueOf(
+                    json.has("target") ? json.get("target").getAsString().strip().toUpperCase(Locale.ROOT) : "NONE");
+            if (target == CreationTarget.NONE) return CreationIntent.NONE;
+            String task = json.has("task") && !json.get("task").isJsonNull() ? json.get("task").getAsString().strip() : "";
+            boolean accepts = json.has("acceptsSuggestion") && json.get("acceptsSuggestion").getAsBoolean();
+            return new CreationIntent(target, task, accepts);
+        } catch (RuntimeException error) {
+            return CreationIntent.NONE;
+        }
+    }
+
+    /**
+     * What the assistant's drafted reply does, judged by the model rather than by fixed phrases.
+     * {@code requestedIdentifiers}: identifier names (from the offered list) the reply asks the user to
+     * provide or choose, whether by ID or by asking "which assignment/class/test plan";
+     * {@code needsLookup}: the reply stops for a reference (ID, order, which object) the system could look up;
+     * {@code asksToRecreateTestPlan}: it asks for a test plan's name or order, i.e. to create the plan again;
+     * {@code asksForConfirmation}: it proposes a write action or plan and waits for the user's go-ahead.
+     */
+    public record ReplyReview(List<String> requestedIdentifiers, boolean needsLookup,
+                              boolean asksToRecreateTestPlan, boolean asksForConfirmation) {
+        public static final ReplyReview NONE = new ReplyReview(List.of(), false, false, false);
+    }
+
+    public ReplyReview reviewAssistantReply(String userRequest, String reply, java.util.Collection<String> identifiers) {
+        if (isOfflineMode() || reply == null || reply.isBlank()) return ReplyReview.NONE;
+        String request = userRequest == null ? "" : userRequest;
+        List<String> offered = identifiers == null ? List.of() : List.copyOf(identifiers);
+        JsonObject json = callForJson("assistantReplyReview",
+                "You review a reply that an assistant of a web grading system drafted for its user, before it is sent. "
+                        + "Report only what the reply NEEDS from the user before the current request can be completed. "
+                        + "When the reply already answers or completes the request, an optional offer of further help at "
+                        + "the end (for example 'Bạn có muốn xem chi tiết lớp nào không?') is not a request: leave "
+                        + "requestedIdentifiers empty and needsLookup false. Fields:\n"
+                        + "- requestedIdentifiers: the names from the offered identifier list that the reply asks the user "
+                        + "to provide or choose, either directly (an ID) or by asking which object they mean "
+                        + "(e.g. which assignment → assignmentId, which class → classId, which test plan/câu kiểm tra → planId). "
+                        + "Empty when the reply asks nothing of that kind.\n"
+                        + "- needsLookup: true when the reply cannot continue because it lacks an ID, a reference or an "
+                        + "order number (sequence/step order), or asks the user which class/assignment/test plan they mean, "
+                        + "when that could be found by reading existing data.\n"
+                        + "- asksToRecreateTestPlan: true when the reply asks for a test plan's name or sequence order "
+                        + "in order to create that test plan.\n"
+                        + "- asksForConfirmation: true when the reply proposes a data-changing action or plan and asks "
+                        + "the user to confirm, agree or approve before doing it.\n"
+                        + "Reply with only JSON: {\"requestedIdentifiers\":[],\"needsLookup\":false,"
+                        + "\"asksToRecreateTestPlan\":false,\"asksForConfirmation\":false}",
+                "Offered identifiers: " + offered
+                        + "\nUser request:\n" + request.substring(0, Math.min(request.length(), 1500))
+                        + "\nDrafted reply:\n" + reply.substring(0, Math.min(reply.length(), 4000)));
+        if (json == null) return ReplyReview.NONE;
+        try {
+            List<String> requested = new ArrayList<>();
+            if (json.has("requestedIdentifiers") && json.get("requestedIdentifiers").isJsonArray()) {
+                for (JsonElement element : json.getAsJsonArray("requestedIdentifiers")) {
+                    String name = element.getAsString().strip();
+                    if (offered.contains(name) && !requested.contains(name)) requested.add(name);
+                }
+            }
+            return new ReplyReview(List.copyOf(requested), flag(json, "needsLookup"),
+                    flag(json, "asksToRecreateTestPlan"), flag(json, "asksForConfirmation"));
+        } catch (RuntimeException error) {
+            return ReplyReview.NONE;
+        }
+    }
+
+    /**
+     * After a write succeeded: which earlier assistant message (index into {@code assistantMessages}, newest first)
+     * holds a multi-step plan still being carried out, or -1; and whether the user asked to do only this one step.
+     */
+    public record PlanFollowUp(int planIndex, boolean onlyThisStep) {
+        public static final PlanFollowUp NONE = new PlanFollowUp(-1, false);
+    }
+
+    public PlanFollowUp findPlanFollowUp(String latestUserText, List<String> assistantMessages) {
+        if (isOfflineMode() || assistantMessages == null || assistantMessages.isEmpty()) return PlanFollowUp.NONE;
+        StringBuilder listed = new StringBuilder();
+        for (int i = 0; i < assistantMessages.size(); i++) {
+            String content = assistantMessages.get(i) == null ? "" : assistantMessages.get(i);
+            listed.append("[").append(i).append("]\n").append(content, 0, Math.min(content.length(), 2000)).append("\n\n");
+        }
+        String latest = latestUserText == null ? "" : latestUserText;
+        JsonObject json = callForJson("planFollowUp",
+                "A data-changing action the user approved has just completed. Assistant messages are listed newest "
+                        + "first with their index. planIndex: the index of the message that lays out an ordered plan of "
+                        + "several actions (for example step 1, step 2, ... or several test plans/steps to create) that is "
+                        + "not finished yet, or -1 when none does (a message that only reports existing data is not a plan). "
+                        + "onlyThisStep: true when the user's message says to do only this one action or to stop after it. "
+                        + "Reply with only JSON: {\"planIndex\":-1,\"onlyThisStep\":false}",
+                "User message:\n" + latest.substring(0, Math.min(latest.length(), 1000))
+                        + "\nAssistant messages:\n" + listed);
+        if (json == null) return PlanFollowUp.NONE;
+        try {
+            int index = json.has("planIndex") ? json.get("planIndex").getAsInt() : -1;
+            if (index >= assistantMessages.size()) index = -1;
+            return new PlanFollowUp(Math.max(-1, index), flag(json, "onlyThisStep"));
+        } catch (RuntimeException error) {
+            return PlanFollowUp.NONE;
+        }
+    }
+
+    private static boolean flag(JsonObject json, String name) {
+        return json.has(name) && json.get(name).isJsonPrimitive() && json.get(name).getAsBoolean();
+    }
+
+    /** Calls the model for a small JSON answer; null when the call fails or no JSON object comes back. */
+    private JsonObject callForJson(String traceName, String system, String user) {
+        try {
+            Prompt prompt = new Prompt(List.of(new SystemMessage(system), new UserMessage(user)));
+            AgentTrace.recordCurrent("model.request." + traceName, Map.of("prompt", prompt.getContents()));
+            ChatResponse response = chatModel.call(prompt);
+            AgentTrace.recordCurrentReasoning(response);
+            String answer = response == null || response.getResult() == null || response.getResult().getOutput() == null
+                    ? "" : response.getResult().getOutput().getText();
+            AgentTrace.recordCurrent("model.response." + traceName, Map.of("content", answer == null ? "" : answer));
+            if (answer == null) return null;
+            int start = answer.indexOf('{');
+            int end = answer.lastIndexOf('}');
+            if (start < 0 || end <= start) return null;
+            return JsonParser.parseString(answer.substring(start, end + 1)).getAsJsonObject();
+        } catch (Exception error) {
+            log.warn("Could not get {} from the model: {}", traceName, error.getMessage());
+            return null;
+        }
+    }
+
     /** Decide whether a new message continues an earlier creation request or starts a new task. */
     public boolean classifyCreationContinuation(String latestMessage, String earlierRequest, String recentContext) {
         if (isOfflineMode() || latestMessage == null || earlierRequest == null) return false;
@@ -548,12 +729,14 @@ public class LlmClient {
                         }
 
                         JsonObject audit = new JsonObject();
-                        audit.addProperty("durationMs", s.has("durationMs") && !s.get("durationMs").isJsonNull() ? s.get("durationMs").getAsInt() : 120);
-                        audit.addProperty("expectedThresholdMs", 200);
+                        // Chỉ chép số đo có thật trong kết quả chấm; chỉ số bộ chấm không đo thì để null,
+                        // không tự điền giá trị mặc định (trước đây là 120/200/1/64, làm giải thích nêu số bịa).
+                        audit.add("durationMs", measured(s, "durationMs"));
+                        audit.add("expectedThresholdMs", JsonNull.INSTANCE);
                         audit.addProperty("nPlusOneDetected", false);
-                        audit.addProperty("queryCount", s.has("dbQueryCount") && !s.get("dbQueryCount").isJsonNull() ? s.get("dbQueryCount").getAsInt() : 1);
+                        audit.add("queryCount", measured(s, "dbQueryCount"));
                         audit.add("sensitiveFieldsExposed", new JsonArray());
-                        audit.addProperty("peakMemoryMb", s.has("peakMemoryMb") && !s.get("peakMemoryMb").isJsonNull() ? s.get("peakMemoryMb").getAsInt() : 64);
+                        audit.add("peakMemoryMb", measured(s, "peakMemoryMb"));
                         stepAnalysis.add("telemetryAudit", audit);
 
                         stepsArray.add(stepAnalysis);
@@ -569,5 +752,12 @@ public class LlmClient {
 
         result.add("stepAnalyses", stepsArray);
         return result.toString();
+    }
+
+    /** Số đo của step nếu bộ chấm có ghi, ngược lại JsonNull. */
+    private static JsonElement measured(JsonObject step, String field) {
+        return step.has(field) && !step.get(field).isJsonNull()
+                ? new JsonPrimitive(step.get(field).getAsInt())
+                : JsonNull.INSTANCE;
     }
 }

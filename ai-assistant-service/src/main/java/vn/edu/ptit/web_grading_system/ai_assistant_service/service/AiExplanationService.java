@@ -28,6 +28,8 @@ import vn.edu.ptit.web_grading_system.ai_assistant_service.dto.AiExplanationResu
 import vn.edu.ptit.web_grading_system.ai_assistant_service.dto.StepAnalysis;
 import vn.edu.ptit.web_grading_system.ai_assistant_service.entity.AiExplanation;
 import vn.edu.ptit.web_grading_system.ai_assistant_service.repository.AiExplanationRepository;
+import vn.edu.ptit.web_grading_system.ai_assistant_service.usage.LlmUsage;
+import vn.edu.ptit.web_grading_system.ai_assistant_service.usage.LlmUsageScope;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -320,6 +322,20 @@ public class AiExplanationService {
      */
     private AiExplanationResponse generate(UUID submissionId, UUID studentId,
             AssignmentDetailDto assignment, List<ResultDto> results) {
+        try (LlmUsageScope usageScope = LlmUsageScope.open()) {
+            long started = System.nanoTime();
+            AiExplanationResponse response = generateWithUsage(submissionId, studentId, assignment, results,
+                    usageScope.usage());
+            LlmUsage usage = usageScope.usage();
+            log.info("AI explanation submissionId={} generationMs={} llmCalls={} promptTokens={} completionTokens={} cacheHitTokens={}",
+                    submissionId, (System.nanoTime() - started) / 1_000_000, usage.calls(),
+                    usage.promptTokens(), usage.completionTokens(), usage.cacheHitTokens());
+            return response;
+        }
+    }
+
+    private AiExplanationResponse generateWithUsage(UUID submissionId, UUID studentId,
+            AssignmentDetailDto assignment, List<ResultDto> results, LlmUsage usage) {
         ResultDto result = results.get(0);
 
         // 4. Build prompt & call LLM
@@ -400,7 +416,10 @@ public class AiExplanationService {
                     .telemetryAudit(gson.toJson(stepAnalyses))
                     // Review: 2026-10-17, Pullfrog — was hardcoded "gpt-4o-mini";
                     // read the configured value (ai.model.model-name) instead.
-                    .modelName(aiModelProperties.modelName())
+                    .modelName(truncate(usage.primaryModel() != null ? usage.primaryModel() : aiModelProperties.modelName(), 50))
+                    // Tokens of every provider call made for this explanation, retries included.
+                    .promptTokens(usage.calls() > 0 ? (int) usage.promptTokens() : null)
+                    .completionTokens(usage.calls() > 0 ? (int) usage.completionTokens() : null)
                     .build();
 
             AiExplanation saved;
@@ -430,6 +449,10 @@ public class AiExplanationService {
                 .stepAnalyses(stepAnalyses)
                 .createdAt(OffsetDateTime.now())
                 .build();
+    }
+
+    private static String truncate(String value, int max) {
+        return value == null || value.length() <= max ? value : value.substring(0, max);
     }
 
     private AiExplanationResponse toResponse(AiExplanation entity, boolean fromCache) {
