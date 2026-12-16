@@ -24,7 +24,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -70,13 +71,17 @@ class StudentAssignmentServiceTest {
                 .stepType(StepType.DB_QUERY)
                 .config("{\"query\":\"select 1\",\"connection\":{\"password\":\"x\"},\"expected\":{\"row_count\":1}}")
                 .build();
+        TestStep schema = TestStep.builder().id(UUID.randomUUID()).planId(PLAN_ID).stepOrder(4).name("check schema")
+                .stepType(StepType.DB_SCHEMA_CHECK)
+                .config("{\"connection\":{\"password\":\"x\"},\"checks\":[{\"kind\":\"TABLE_EXISTS\",\"table_name\":\"students\"}]}")
+                .build();
         Mockito.when(stepRepo.findAllByPlanIdInOrderByStepOrderAsc(List.of(PLAN_ID)))
-                .thenReturn(List.of(http, delay, db));
+                .thenReturn(List.of(http, delay, db, schema));
 
         List<StudentPlanResponse> plans = service.listPlans(STUDENT, EMAIL, ASSIGNMENT_ID);
 
         assertEquals(1, plans.size());
-        assertEquals(2, plans.get(0).getSteps().size()); // DELAY dropped
+        assertEquals(3, plans.get(0).getSteps().size()); // DELAY dropped
         assertEquals("Call the endpoint", plans.get(0).getSteps().get(0).getDescription());
         var cfg = plans.get(0).getSteps().get(0).getConfig();
         assertNotNull(cfg);
@@ -84,6 +89,21 @@ class StudentAssignmentServiceTest {
         assertFalse(cfg.has("extract"), "extract must be stripped");
         assertFalse(cfg.has("expected"), "expected must be stripped");
         assertFalse(cfg.has("assertions"), "assertions must be stripped — grading answers must not leak to students");
+        // Review: 2026-12-08 — the verification SQL is lecturer implementation detail;
+        // the structural expectations stay so students know what to build.
+        var dbStep = plans.get(0).getSteps().get(1);
+        assertEquals("DB_QUERY", dbStep.getType());
+        var dbCfg = dbStep.getConfig();
+        assertNotNull(dbCfg);
+        assertFalse(dbCfg.has("query"), "verification SQL must be hidden from students");
+        assertFalse(dbCfg.has("connection"), "DB credentials must be stripped");
+        assertTrue(dbCfg.has("expected"), "row_count/columns expectations stay visible");
+        var schemaStep = plans.get(0).getSteps().get(2);
+        assertEquals("DB_SCHEMA_CHECK", schemaStep.getType());
+        var schemaCfg = schemaStep.getConfig();
+        assertNotNull(schemaCfg);
+        assertFalse(schemaCfg.has("connection"), "DB credentials must be stripped");
+        assertTrue(schemaCfg.has("checks"), "schema expectations (tables, columns) stay visible");
     }
 
     /**

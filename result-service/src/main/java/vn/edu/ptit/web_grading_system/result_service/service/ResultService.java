@@ -333,9 +333,10 @@ public class ResultService {
      * scoring rule (result-service's {@code PlanBests}/{@code maxPerPlanAverage},
      * not the executor's {@code ScoreCalculator}). Skipped steps still count
      * their weight into the ran denominator but earn 0 passed — a skipped
-     * step drags the plan score down, it is not silently ignored — unlike the
-     * executor's ScoreCalculator which excludes skipped steps from both
-     * sides. A FULL row's steps are the only per-plan evidence it leaves.
+     * step drags the plan score down, it is not silently ignored. This matches
+     * the executor's ScoreCalculator since 2026-11-06 (that earlier rule excluded
+     * skipped steps from both sides; the old "unlike the executor" note here was
+     * stale). A FULL row's steps are the only per-plan evidence it leaves.
      * Steps without a planId cannot be attributed and are ignored. Plans with
      * no ran weight contribute nothing.
      */

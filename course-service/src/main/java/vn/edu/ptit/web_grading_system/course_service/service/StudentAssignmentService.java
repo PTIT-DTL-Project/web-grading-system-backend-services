@@ -125,23 +125,38 @@ public class StudentAssignmentService {
                 .name(step.getName())
                 .description(step.getDescription())
                 .type(step.getStepType().name())
-                .config(sanitizeConfig(step.getConfig()))
+                .config(sanitizeConfig(step))
                 .weight(step.getWeight())
                 .timeoutMs(step.getTimeoutMs())
                 .build();
     }
 
-    private JsonNode sanitizeConfig(String configJson) {
-        JsonNode node = parse(configJson);
+    private JsonNode sanitizeConfig(TestStep step) {
+        // Review: 2026-12-08, user report — students saw the lecturer's verification
+        // SQL (DB_QUERY.query). The SQL itself is implementation detail of the
+        // grading; the structural expectations stay visible so students know what
+        // schema/data their app must have: DB_QUERY keeps `expected` (row_count,
+        // columns), DB_SCHEMA_CHECK keeps `checks`. `connection` (credentials,
+        // endpoint) is always stripped. expected_status stays on HTTP steps on
+        // purpose (2026-12-08, user decision): it is part of the API contract the
+        // student must implement.
+        JsonNode node = parse(step.getConfig());
         if (node == null || !node.isObject()) {
             return node;
         }
         ObjectNode copy = (ObjectNode) node.deepCopy();
-        // Review: 2026-11-06 — student-facing endpoints must never expose assertion
-        // details (expected_status, json_path, field_equals, contains, etc.) because
-        // they reveal the grading answers. Remove assertions along with connection,
-        // extract and expected which are already stripped.
-        copy.remove(List.of("connection", "extract", "expected", "assertions"));
+        copy.remove("connection");
+        switch (step.getStepType()) {
+            // SQL là cách giảng viên verify, không phải yêu cầu với sinh viên.
+            case DB_QUERY -> copy.remove("query");
+            // Review: 2026-11-06 — student-facing endpoints must never expose
+            // assertion details (json_path, field_equals, contains, etc.) because
+            // they reveal the grading answers. `expected` on HTTP steps is the
+            // grader's answer key and stays hidden as well.
+            case HTTP_REQUEST -> copy.remove(List.of("extract", "expected",
+                    "assertions"));
+            default -> copy.remove(List.of("extract", "expected", "assertions"));
+        }
         return copy;
     }
 
