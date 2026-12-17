@@ -147,8 +147,10 @@ public class StudentAssignmentService {
         ObjectNode copy = (ObjectNode) node.deepCopy();
         copy.remove("connection");
         switch (step.getStepType()) {
-            // SQL là cách giảng viên verify, không phải yêu cầu với sinh viên.
+            // SQL là cách giảng viên cài đặt bước, không phải yêu cầu với sinh viên:
+            // DB_QUERY chạy 1 câu verify, DB_MIGRATION chạy mảng statements[] DDL/DML.
             case DB_QUERY -> copy.remove("query");
+            case DB_MIGRATION -> copy.remove("statements");
             // Review: 2026-11-06 — student-facing endpoints must never expose
             // assertion details (json_path, field_equals, contains, etc.) because
             // they reveal the grading answers. `expected` on HTTP steps is the
