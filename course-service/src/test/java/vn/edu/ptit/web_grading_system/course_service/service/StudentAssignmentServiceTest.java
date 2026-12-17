@@ -104,6 +104,21 @@ class StudentAssignmentServiceTest {
         assertNotNull(schemaCfg);
         assertFalse(schemaCfg.has("connection"), "DB credentials must be stripped");
         assertTrue(schemaCfg.has("checks"), "schema expectations (tables, columns) stay visible");
+        // Review: 2026-12-08 — DB_MIGRATION statements[] are lecturer-authored SQL:
+        // hidden, same boundary as DB_QUERY.query.
+        TestStep migration = TestStep.builder().id(UUID.randomUUID()).planId(PLAN_ID).stepOrder(5).name("migrate")
+                .stepType(StepType.DB_MIGRATION)
+                .config("{\"connection\":{\"password\":\"x\"},\"statements\":[\"CREATE TABLE t(id int)\"]}")
+                .build();
+        Mockito.when(stepRepo.findAllByPlanIdInOrderByStepOrderAsc(List.of(PLAN_ID)))
+                .thenReturn(List.of(http, delay, db, schema, migration));
+        plans = service.listPlans(STUDENT, EMAIL, ASSIGNMENT_ID);
+        var migStep = plans.get(0).getSteps().get(3);
+        assertEquals("DB_MIGRATION", migStep.getType());
+        var migCfg = migStep.getConfig();
+        assertNotNull(migCfg);
+        assertFalse(migCfg.has("statements"), "migration SQL must be hidden from students");
+        assertFalse(migCfg.has("connection"), "DB credentials must be stripped");
     }
 
     /**
