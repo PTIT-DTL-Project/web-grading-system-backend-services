@@ -36,4 +36,33 @@ class RunTimelineServiceTest {
         order.verify(repository).save(any(RunEvent.class));
         order.verify(broadcaster).sendTimelineEvent(eq(runId), eq(event));
     }
+
+    private java.util.List<String> replayedTypes(boolean streamReasoning) throws Exception {
+        RunEventRepository repository = mock(RunEventRepository.class);
+        ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+        UUID runId = UUID.randomUUID();
+        java.util.List<RunEvent> rows = new java.util.ArrayList<>();
+        for (String type : java.util.List.of("run.started", "reasoning.delta", "tool.started", "tool.completed",
+                "tool.failed", "assistant.delta", "run.completed")) {
+            int sequence = rows.size() + 1;
+            rows.add(RunEvent.builder().runId(runId).sequence(sequence).type(type)
+                    .payloadJson(mapper.writeValueAsString(new RunTimelineEvent(1, runId, sequence, type, 1, "i",
+                            java.time.Instant.now(), mapper.createObjectNode()))).build());
+        }
+        when(repository.findByRunIdAndSequenceGreaterThanOrderBySequenceAsc(runId, 0)).thenReturn(rows);
+        RunTimelineService service = new RunTimelineService(mock(JdbcTemplate.class), repository,
+                mock(SseBroadcaster.class), mapper);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "streamReasoning", streamReasoning);
+        return service.listAfter(runId, 0).stream().map(RunTimelineEvent::type).toList();
+    }
+
+    @Test
+    void replayHidesSavedReasoningAndToolEventsWhenStreamingReasoningIsOff() throws Exception {
+        assertEquals(java.util.List.of("run.started", "assistant.delta", "run.completed"), replayedTypes(false));
+    }
+
+    @Test
+    void replayKeepsEveryEventWhenStreamingReasoningIsOn() throws Exception {
+        assertEquals(7, replayedTypes(true).size());
+    }
 }
