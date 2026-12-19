@@ -67,7 +67,8 @@ public class ListClassStudentsTool implements AgentTool {
 
     @Override
     public String getDescription() {
-        return "Lấy danh sách sinh viên trong một lớp học do giảng viên phụ trách.";
+        return "Lấy danh sách sinh viên trong một lớp học do giảng viên phụ trách. Kết quả có classId và "
+                + "totalStudents (sĩ số của lớp): dùng totalStudents thay vì tự đếm danh sách.";
     }
 
     @Override
@@ -111,7 +112,16 @@ public class ListClassStudentsTool implements AgentTool {
                             context.gatewaySecret()
                     ));
 
-            return ToolResult.ok(result != null ? result.getContent() : Collections.emptyList());
+            // Trả kèm mã lớp và sĩ số đếm sẵn: khi xem nhiều lớp, mô hình không phải tự đếm từng danh sách
+            // và không ghép nhầm danh sách với lớp.
+            java.util.List<Object> students = result != null ? result.getContent() : Collections.emptyList();
+            java.util.Map<String, Object> out = new java.util.LinkedHashMap<>();
+            out.put("classId", classId.toString());
+            out.put("totalStudents", result != null ? result.getTotalElements() : 0L);
+            out.put("page", result != null ? result.getNumber() : page);
+            out.put("totalPages", result != null ? result.getTotalPages() : 0);
+            out.put("students", students);
+            return ToolResult.ok(out);
         } catch (IllegalArgumentException e) {
             return ToolResult.error("INVALID_UUID", "Mã lớp 'classId' không hợp lệ: " + e.getMessage(), false);
         } catch (Exception e) {

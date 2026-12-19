@@ -21,6 +21,8 @@ import vn.edu.ptit.web_grading_system.ai_assistant_service.tools.AgentContext;
 import vn.edu.ptit.web_grading_system.ai_assistant_service.tools.EffectType;
 import vn.edu.ptit.web_grading_system.ai_assistant_service.tools.ToolRegistry;
 import vn.edu.ptit.web_grading_system.ai_assistant_service.tools.ToolResult;
+import vn.edu.ptit.web_grading_system.ai_assistant_service.usage.LlmUsage;
+import vn.edu.ptit.web_grading_system.ai_assistant_service.usage.LlmUsageScope;
 
 import java.time.Instant;
 import java.util.List;
@@ -49,6 +51,11 @@ public class AgentOrchestrator {
     private final AgentRuntime agentRuntime;
     @Autowired(required = false)
     private RunTimelineService timeline;
+    // Review: 2026-12-10 — AGENT_STREAM_REASONING=false hides model reasoning from users: no
+    // reasoning.* events are persisted or streamed, so the chat shows only its "AI đang xử lý"
+    // indicator (plus tool cards) until the answer starts. true keeps the live reasoning cards.
+    @org.springframework.beans.factory.annotation.Value("${agent.timeline.stream-reasoning:true}")
+    private boolean streamReasoning = true;
     private final com.fasterxml.jackson.databind.ObjectMapper timelineMapper = new com.fasterxml.jackson.databind.ObjectMapper();
 
     @Autowired
@@ -110,6 +117,28 @@ public class AgentOrchestrator {
     }
 
     public void executeRun(UUID runId) {
+        try (LlmUsageScope usageScope = LlmUsageScope.open()) {
+            try {
+                executeRunBody(runId);
+            } finally {
+                persistUsage(runId, usageScope.usage());
+            }
+        }
+    }
+
+    /** Stores the run's token usage in ai_run.usage_json; a failure here never fails the run. */
+    private void persistUsage(UUID runId, LlmUsage usage) {
+        if (usage.calls() == 0) return;
+        try {
+            runRepository.updateUsageJson(runId, timelineMapper.writeValueAsString(usage.toMap()));
+            log.info("AI runId={} llmCalls={} promptTokens={} completionTokens={} cacheHitTokens={}",
+                    runId, usage.calls(), usage.promptTokens(), usage.completionTokens(), usage.cacheHitTokens());
+        } catch (Exception e) {
+            log.warn("Could not persist token usage for run {}: {}", runId, e.getMessage());
+        }
+    }
+
+    private void executeRunBody(UUID runId) {
         Run run = runRepository.findById(runId).orElse(null);
         if (run == null) {
             log.warn("Run {} not found, aborting execution", runId);
@@ -346,6 +375,11 @@ public class AgentOrchestrator {
                     "run.failed", Map.of("status", "FAILED", "error", userMessage));
             sseBroadcaster.complete(runId);
         } finally {
+            try {
+                flushRemainingDeltas(runId);
+            } catch (Exception flushError) {
+                log.warn("AI runId={} could not flush buffered deltas: {}", runId, flushError.getMessage());
+            }
             log.info("AI runId={} totalMs={}", runId,
                     java.time.Duration.ofNanos(System.nanoTime() - runStarted).toMillis());
         }
@@ -388,15 +422,82 @@ public class AgentOrchestrator {
         }
     }
 
+    // Review: 2026-12-10, streaming latency — every provider chunk (~3 chars) used to be one
+    // timeline transaction (UPDATE sequence + INSERT event + COMMIT, ~4 round trips to the remote
+    // database, ~210 ms measured against Neon). That append runs inside the stream consumer, so the
+    // UI advanced at ~5 chunks/s while DeepSeek delivered ~250 chunks/s. Consecutive deltas of the
+    // same item are now coalesced and appended at most every DELTA_FLUSH_MS or DELTA_FLUSH_CHARS;
+    // any other event flushes the pending text first, so timeline order and replay are unchanged.
+    private static final long DELTA_FLUSH_MS = 150;
+    private static final int DELTA_FLUSH_CHARS = 200;
+
+    private static final class PendingDelta {
+        String type;
+        Integer modelTurn;
+        String itemId;
+        final StringBuilder text = new StringBuilder();
+        long startedAt;
+    }
+
+    private final Map<UUID, PendingDelta> pendingDeltas = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static boolean isDelta(String type) {
+        return "reasoning.delta".equals(type) || "assistant.delta".equals(type);
+    }
+
     private void publish(UUID runId, String type, Integer modelTurn, String itemId, Object data) {
+        if (!streamReasoning && type != null && type.startsWith("reasoning.")) return;
         if (timeline != null) {
-            timeline.append(runId, type, modelTurn, itemId, timelineMapper.valueToTree(data));
+            PendingDelta pending = pendingDeltas.computeIfAbsent(runId, ignored -> new PendingDelta());
+            synchronized (pending) {
+                if (isDelta(type) && data instanceof Map<?, ?> map) {
+                    if (pending.text.length() > 0 && !(type.equals(pending.type)
+                            && java.util.Objects.equals(modelTurn, pending.modelTurn)
+                            && java.util.Objects.equals(itemId, pending.itemId))) {
+                        flushPendingDelta(runId, pending);
+                    }
+                    if (pending.text.length() == 0) {
+                        pending.type = type;
+                        pending.modelTurn = modelTurn;
+                        pending.itemId = itemId;
+                        pending.startedAt = System.nanoTime();
+                    }
+                    pending.text.append(String.valueOf(map.get("text")));
+                    if (pending.text.length() >= DELTA_FLUSH_CHARS
+                            || System.nanoTime() - pending.startedAt >= DELTA_FLUSH_MS * 1_000_000L) {
+                        flushPendingDelta(runId, pending);
+                    }
+                    return;
+                }
+                flushPendingDelta(runId, pending);
+                timeline.append(runId, type, modelTurn, itemId, timelineMapper.valueToTree(data));
+                if ("run.completed".equals(type) || "run.failed".equals(type) || "run.cancelled".equals(type)) {
+                    pendingDeltas.remove(runId, pending);
+                }
+            }
         } else if ("assistant.delta".equals(type)) {
             sseBroadcaster.sendDelta(runId, String.valueOf(((Map<?, ?>) data).get("text")));
         } else if ("assistant.replace".equals(type)) {
             sseBroadcaster.sendEvent(runId, type, ((Map<?, ?>) data).get("text"));
         } else {
             sseBroadcaster.sendEvent(runId, type, data);
+        }
+    }
+
+    /** Caller holds the lock on {@code pending}. */
+    private void flushPendingDelta(UUID runId, PendingDelta pending) {
+        if (pending.text.length() == 0) return;
+        String text = pending.text.toString();
+        pending.text.setLength(0);
+        timeline.append(runId, pending.type, pending.modelTurn, pending.itemId,
+                timelineMapper.valueToTree(Map.of("text", text)));
+    }
+
+    /** Flushes and forgets buffered deltas of a run that ended without a terminal publish (e.g. cancellation). */
+    private void flushRemainingDeltas(UUID runId) {
+        PendingDelta pending = pendingDeltas.remove(runId);
+        if (pending != null && timeline != null) {
+            synchronized (pending) { flushPendingDelta(runId, pending); }
         }
     }
 }

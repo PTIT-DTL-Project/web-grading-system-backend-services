@@ -67,7 +67,9 @@ public class ListMyClassesTool implements AgentTool {
 
     @Override
     public String getDescription() {
-        return "Lấy danh sách các lớp học mà người dùng hiện tại tham gia hoặc phụ trách giảng dạy.";
+        return "Lấy danh sách các lớp học mà người dùng hiện tại tham gia hoặc phụ trách giảng dạy. Với giảng viên, "
+                + "mỗi lớp có studentCount (sĩ số): dùng số này để trả lời câu hỏi về số sinh viên, không gọi "
+                + "listClassStudents để tự đếm.";
     }
 
     @Override
@@ -138,8 +140,12 @@ public class ListMyClassesTool implements AgentTool {
                                 context.gatewaySecret()
                         ));
             }
+            java.util.List<?> items = result != null ? result.getContent() : Collections.emptyList();
+            if (context.roles() != null && context.roles().contains("ROLE_LECTURER")) {
+                items = withStudentCounts(result.getContent(), context);
+            }
             return ToolResult.ok(java.util.Map.of(
-                    "items", result != null ? result.getContent() : Collections.emptyList(),
+                    "items", items,
                     "page", result != null ? result.getNumber() : page,
                     "totalPages", result != null ? result.getTotalPages() : 0,
                     "totalElements", result != null ? result.getTotalElements() : 0L));
@@ -147,5 +153,33 @@ public class ListMyClassesTool implements AgentTool {
             log.error("Failed to execute listMyClasses for user {}", context.userId(), e);
             return ToolResult.error("COURSE_SERVICE_ERROR", "Không thể lấy danh sách lớp học: " + e.getMessage(), true);
         }
+    }
+
+    /** Sĩ số từng lớp lấy từ tổng số bản ghi của trang danh sách sinh viên; lỗi ở một lớp thì bỏ trống số của lớp đó. */
+    private java.util.List<java.util.Map<String, Object>> withStudentCounts(java.util.List<ClassSummaryDto> classes,
+                                                                           AgentContext context) {
+        java.util.List<java.util.Map<String, Object>> out = new java.util.ArrayList<>();
+        for (ClassSummaryDto c : classes) {
+            java.util.Map<String, Object> item = new java.util.LinkedHashMap<>();
+            item.put("id", c.getId());
+            item.put("code", c.getCode());
+            item.put("name", c.getName());
+            item.put("description", c.getDescription());
+            item.put("semester", c.getSemester());
+            item.put("status", c.getStatus());
+            item.put("createdAt", c.getCreatedAt());
+            if (c.getId() != null) {
+                try {
+                    PageDto<Object> students = traceFeign("client.course-service.listClassStudents",
+                            () -> courseServiceClient.listClassStudents(c.getId(), context.userId().toString(),
+                                    "ROLE_LECTURER", 0, 1, context.gatewaySecret()));
+                    if (students != null) item.put("studentCount", students.getTotalElements());
+                } catch (Exception e) {
+                    log.warn("Không lấy được sĩ số lớp {}: {}", c.getId(), e.getMessage());
+                }
+            }
+            out.add(item);
+        }
+        return out;
     }
 }

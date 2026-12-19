@@ -376,4 +376,65 @@ public class AgentOrchestratorTest {
         assertEquals("REPEATED_READ_CALL", run.getErrorCode());
         assertTrue(run.getErrorMessage().contains("lặp lại cùng một truy vấn"));
     }
+
+    // Review: 2026-12-10 — streaming latency and AGENT_STREAM_REASONING.
+    private RunTimelineService runWithReasoningEvents(boolean streamReasoning) {
+        UUID runId = UUID.randomUUID(), convId = UUID.randomUUID();
+        Run run = Run.builder().id(runId).conversationId(convId).callerRoles("ROLE_LECTURER")
+                .status(RunStatus.QUEUED).build();
+        Conversation conv = Conversation.builder().id(convId).ownerId(UUID.randomUUID()).build();
+        AgentRuntime runtime = mock(AgentRuntime.class);
+        RunTimelineService timeline = mock(RunTimelineService.class);
+        orchestrator = new AgentOrchestrator(runRepository, conversationRepository, messageRepository,
+                taskRepository, runEventRepository, guardChecker, contextBuilder, sseBroadcaster,
+                llmClient, mock(ToolRegistry.class), null, null, runtime);
+        org.springframework.test.util.ReflectionTestUtils.setField(orchestrator, "timeline", timeline);
+        org.springframework.test.util.ReflectionTestUtils.setField(orchestrator, "streamReasoning", streamReasoning);
+        when(runRepository.findById(runId)).thenReturn(Optional.of(run));
+        when(runRepository.save(any())).thenAnswer(call -> call.getArgument(0));
+        when(conversationRepository.findById(convId)).thenReturn(Optional.of(conv));
+        when(guardChecker.canContinue(any(), eq(0))).thenReturn(true);
+        when(contextBuilder.buildSystemPrompt(any(), any())).thenReturn("system");
+        when(messageRepository.findFirstByRunIdAndRoleOrderBySequenceNoAsc(runId, "user"))
+                .thenReturn(Optional.of(Message.builder().content("hỏi").build()));
+        when(runtime.execute(any(), eq("system"), eq("hỏi"), eq(llmClient), any(), any(), any(), any()))
+                .thenAnswer(call -> {
+                    java.util.function.Consumer<String> answer = call.getArgument(4);
+                    java.util.function.Consumer<AgentRuntime.RuntimeEvent> events = call.getArgument(6);
+                    events.accept(new AgentRuntime.RuntimeEvent("reasoning.started", 1, "r1", Map.of("attempt", 1)));
+                    for (int i = 0; i < 5; i++) {
+                        events.accept(new AgentRuntime.RuntimeEvent("reasoning.delta", 1, "r1", Map.of("text", "ab")));
+                    }
+                    events.accept(new AgentRuntime.RuntimeEvent("reasoning.completed", 1, "r1", Map.of("available", true)));
+                    answer.accept("Xin ");
+                    answer.accept("chào");
+                    return "Xin chào";
+                });
+        orchestrator.executeRun(runId);
+        return timeline;
+    }
+
+    @Test
+    void consecutiveDeltasAreCoalescedBeforeTheNextEvent() {
+        RunTimelineService timeline = runWithReasoningEvents(true);
+        org.mockito.InOrder order = org.mockito.Mockito.inOrder(timeline);
+        order.verify(timeline).append(any(), eq("reasoning.started"), eq(1), eq("r1"), any());
+        org.mockito.ArgumentCaptor<com.fasterxml.jackson.databind.JsonNode> data =
+                org.mockito.ArgumentCaptor.forClass(com.fasterxml.jackson.databind.JsonNode.class);
+        order.verify(timeline).append(any(), eq("reasoning.delta"), eq(1), eq("r1"), data.capture());
+        assertEquals("ababababab", data.getValue().get("text").asText());
+        order.verify(timeline).append(any(), eq("reasoning.completed"), eq(1), eq("r1"), any());
+        order.verify(timeline).append(any(), eq("assistant.delta"), any(), eq("answer"), data.capture());
+        assertEquals("Xin chào", data.getValue().get("text").asText());
+        order.verify(timeline).append(any(), eq("run.completed"), any(), any(), any());
+        verify(timeline, org.mockito.Mockito.times(1)).append(any(), eq("reasoning.delta"), any(), any(), any());
+    }
+
+    @Test
+    void reasoningEventsAreHiddenWhenStreamingReasoningIsOff() {
+        RunTimelineService timeline = runWithReasoningEvents(false);
+        verify(timeline, org.mockito.Mockito.never()).append(any(), org.mockito.ArgumentMatchers.startsWith("reasoning."), any(), any(), any());
+        verify(timeline).append(any(), eq("assistant.delta"), any(), eq("answer"), any());
+        verify(timeline).append(any(), eq("run.completed"), any(), any(), any());
+    }
 }

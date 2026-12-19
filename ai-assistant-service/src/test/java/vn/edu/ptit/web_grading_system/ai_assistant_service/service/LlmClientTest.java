@@ -57,6 +57,43 @@ class LlmClientTest {
                 "Tạo bước chấm cho Q1", "user: Tạo bước chấm cho Q1"));
     }
 
+    @Test
+    void replyReviewKeepsOnlyOfferedIdentifiersAndReadsFlags() {
+        LlmClient client = new LlmClient(liveProperties, chatModel);
+        when(chatModel.call(any(Prompt.class))).thenReturn(new ChatResponse(List.of(new Generation(new AssistantMessage(
+                "{\"requestedIdentifiers\":[\"planId\",\"bookId\"],\"needsLookup\":true,"
+                        + "\"asksToRecreateTestPlan\":false,\"asksForConfirmation\":true}")))));
+
+        LlmClient.ReplyReview review = client.reviewAssistantReply("tạo bước chấm",
+                "Bạn cho mình biết câu kiểm tra nào? Bạn xác nhận nhé?", List.of("assignmentId", "planId"));
+
+        assertEquals(List.of("planId"), review.requestedIdentifiers());
+        assertTrue(review.needsLookup());
+        assertFalse(review.asksToRecreateTestPlan());
+        assertTrue(review.asksForConfirmation());
+    }
+
+    @Test
+    void replyReviewIsEmptyWhenTheModelAnswerIsNotJson() {
+        LlmClient client = new LlmClient(liveProperties, chatModel);
+        when(chatModel.call(any(Prompt.class))).thenReturn(new ChatResponse(List.of(new Generation(
+                new AssistantMessage("không biết")))));
+
+        assertSame(LlmClient.ReplyReview.NONE, client.reviewAssistantReply("x", "Bạn xác nhận nhé?", List.of()));
+    }
+
+    @Test
+    void planFollowUpRejectsAnIndexOutsideTheListedMessages() {
+        LlmClient client = new LlmClient(liveProperties, chatModel);
+        when(chatModel.call(any(Prompt.class))).thenReturn(
+                new ChatResponse(List.of(new Generation(new AssistantMessage("{\"planIndex\":0,\"onlyThisStep\":true}")))),
+                new ChatResponse(List.of(new Generation(new AssistantMessage("{\"planIndex\":5}")))));
+
+        assertEquals(new LlmClient.PlanFollowUp(0, true),
+                client.findPlanFollowUp("chỉ làm bước này thôi", List.of("1. Sửa bước 1\n2. Thêm bước 3")));
+        assertEquals(LlmClient.PlanFollowUp.NONE, client.findPlanFollowUp("ok", List.of("Đã tạo xong.")));
+    }
+
     @Mock
     private ChatModel chatModel;
 

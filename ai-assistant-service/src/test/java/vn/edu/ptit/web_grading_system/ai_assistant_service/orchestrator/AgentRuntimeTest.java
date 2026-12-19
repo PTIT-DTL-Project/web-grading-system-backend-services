@@ -177,6 +177,7 @@ class AgentRuntimeTest {
         when(store.offer(anyString(), any(), anyInt())).thenAnswer(call ->
                 new ToolResultStore.ToolResultDelivery(call.getArgument(0), true, null, null, "full", 0));
         LlmClient llm = mock(LlmClient.class);
+        when(llm.classifyPendingActionReply(anyString(), anyString())).thenReturn(LlmClient.ApprovalDecision.CONFIRM);
         when(llm.chooseRelevantTools(anyString(), anyList())).thenReturn(List.of("publishAssignment", "createTestPlan"));
         when(llm.streamAgentTurn(anyString(), anyList(), anyList())).thenAnswer(call -> {
             assertTrue(((String) call.getArgument(0)).contains("assignment-from-previous-step"));
@@ -275,8 +276,7 @@ class AgentRuntimeTest {
 
         assertEquals("Tôi có thể giúp bạn quản lý bài tập và bước chấm.", runtime.execute(context,
                 "system", "bạn có thể làm gì cho tôi?", llm, delta -> {}, (tool, result) -> {}));
-        verify(llm).classifyCreationContinuation(eq("bạn có thể làm gì cho tôi?"),
-                eq("Tạo bước chấm cho câu kiểm tra Q1"), contains("Tạo bước chấm"));
+        verify(llm).classifyCreationIntent(eq("bạn có thể làm gì cho tôi?"), contains("Tạo bước chấm"));
     }
 
     @Test
@@ -293,10 +293,11 @@ class AgentRuntimeTest {
         when(preflight.prepare(any(), any(), anySet(), anyString(), anyList(), anyList()))
                 .thenReturn(new ContextPreflight.PreparedContext(List.of(new UserMessage("làm tiếp")), "", 10, 10, 30));
         LlmClient llm = mock(LlmClient.class);
-        when(llm.classifyCreationContinuation(anyString(), anyString(), anyString())).thenReturn(true);
+        when(llm.classifyCreationIntent(eq("làm tiếp"), contains("Tạo bước chấm"))).thenReturn(new LlmClient.CreationIntent(
+                LlmClient.CreationTarget.STEP, "Tạo bước chấm cho câu kiểm tra Q1", false));
         when(llm.streamAgentTurn(anyString(), anyList(), anyList())).thenAnswer(call -> {
             String prompt = call.getArgument(0);
-            assertTrue(prompt.contains("YÊU CẦU ĐANG TIẾP NỐI"));
+            assertTrue(prompt.contains("YÊU CẦU ĐANG TIẾP NỐI: Tạo bước chấm cho câu kiểm tra Q1"));
             assertTrue(prompt.contains("YÊU CẦU HIỆN TẠI: tạo BƯỚC CHẤM"));
             return Flux.just("Đang tiếp tục tạo bước chấm.");
         });
@@ -425,9 +426,9 @@ class AgentRuntimeTest {
         when(messages.findScopedRecent(eq(context.conversationId()), eq("ROLE_LECTURER"), any()))
                 .thenReturn(new PageImpl<>(List.of(latest, previous)));
         LlmClient llm = mock(LlmClient.class);
-        when(llm.classifyCreationContinuation(eq("bạn tự tìm id và tạo giúp t"),
-                eq("tạo step kiểm tra của câu Kiểm tra API thêm sách của bài Quản lý Thư viện"), anyString()))
-                .thenReturn(true);
+        when(llm.classifyCreationIntent(eq("bạn tự tìm id và tạo giúp t"), contains("tạo step kiểm tra")))
+                .thenReturn(new LlmClient.CreationIntent(LlmClient.CreationTarget.STEP,
+                        "tạo step kiểm tra của câu Kiểm tra API thêm sách của bài Quản lý Thư viện", false));
         when(llm.chooseRelevantTools(anyString(), anyList()))
                 .thenReturn(List.of("listVisibleAssignments", "listTestPlans", "createTestStep"));
         when(llm.streamAgentTurn(anyString(), anyList(), anyList())).thenAnswer(call -> {
@@ -567,6 +568,7 @@ class AgentRuntimeTest {
         when(store.offer(anyString(), any(), anyInt())).thenAnswer(call ->
                 new ToolResultStore.ToolResultDelivery(call.getArgument(0), true, null, null, "full", 0));
         LlmClient llm = mock(LlmClient.class);
+        reviewReply(llm, "Cần ID", List.of(), true, false, false);
         when(llm.chooseRelevantTools(anyString(), anyList())).thenReturn(List.of("createTestStep"));
         when(llm.streamAgentTurn(anyString(), anyList(), anyList())).thenReturn(
                 Flux.just("Cần ID của bài tập."), Flux.just("Cần ID của câu kiểm tra."),
@@ -613,6 +615,7 @@ class AgentRuntimeTest {
                 .thenAnswer(call -> new ContextPreflight.PreparedContext(
                         List.copyOf(call.getArgument(5, List.class)), "", 10, 10, 30));
         LlmClient llm = mock(LlmClient.class);
+        reviewReply(llm, "ID của câu kiểm tra", List.of(), true, false, false);
         when(llm.chooseRelevantTools(anyString(), anyList())).thenReturn(List.of("createTestStep"));
         when(llm.streamAgentTurn(anyString(), anyList(), anyList()))
                 .thenReturn(Flux.just("Bạn cung cấp ID của câu kiểm tra được không?"),
@@ -640,6 +643,13 @@ class AgentRuntimeTest {
         verify(llm).generateStrictCompletion(anyString(), contains("Quản lý Thư viện"));
     }
 
+    /** Stands in for the model's review of a drafted reply containing {@code replyPart}. */
+    private static void reviewReply(LlmClient llm, String replyPart, List<String> identifiers,
+                                    boolean needsLookup, boolean asksToRecreatePlan, boolean asksForConfirmation) {
+        when(llm.reviewAssistantReply(any(), contains(replyPart), any())).thenReturn(new LlmClient.ReplyReview(
+                identifiers, needsLookup, asksToRecreatePlan, asksForConfirmation));
+    }
+
     private AgentTool readWithResult(String name, ToolResult result) {
         return new AgentTool() {
             public String getName() { return name; }
@@ -662,6 +672,9 @@ class AgentRuntimeTest {
                 .thenAnswer(call -> new ContextPreflight.PreparedContext(
                         List.copyOf(call.getArgument(5, List.class)), "", 10, 10, 30));
         LlmClient llm = mock(LlmClient.class);
+        reviewReply(llm, "ID của câu kiểm tra", List.of("planId"), false, false, false);
+        when(llm.classifyCreationIntent(any(), any())).thenReturn(new LlmClient.CreationIntent(
+                LlmClient.CreationTarget.STEP, "", false));
         when(llm.chooseRelevantTools(anyString(), anyList())).thenReturn(List.of("createTestStep"));
         when(llm.streamAgentTurn(anyString(), anyList(), anyList())).thenReturn(
                 Flux.just("ID của câu kiểm tra — bạn có thể cung cấp hoặc mình sẽ tra cứu nếu bạn cho phép."),
@@ -691,6 +704,8 @@ class AgentRuntimeTest {
                 .thenReturn(new ContextPreflight.PreparedContext(List.of(new UserMessage(
                         "Đã tạo câu kiểm tra rồi, giờ tạo bước chấm cho câu đó")), "", 10, 10, 30));
         LlmClient llm = mock(LlmClient.class);
+        when(llm.classifyCreationIntent(any(), any())).thenReturn(new LlmClient.CreationIntent(
+                LlmClient.CreationTarget.STEP, "", false));
         when(llm.chooseRelevantTools(anyString(), anyList()))
                 .thenReturn(List.of("createTestPlan", "createTestStep"));
         when(llm.streamAgentTurn(anyString(), anyList(), anyList())).thenAnswer(call -> {
@@ -732,6 +747,8 @@ class AgentRuntimeTest {
                 .thenReturn(new ContextPreflight.PreparedContext(List.of(new UserMessage("ok cứ tạo theo mẫu bạn gợi ý")),
                         "Chờ tạo bước chấm", 10, 10, 30));
         LlmClient llm = mock(LlmClient.class);
+        when(llm.classifyCreationIntent(any(), any())).thenReturn(new LlmClient.CreationIntent(
+                LlmClient.CreationTarget.PLAN, "", true));
         when(llm.chooseRelevantTools(anyString(), anyList()))
                 .thenReturn(List.of("createTestStep", "createTestPlan"));
         when(llm.streamAgentTurn(anyString(), anyList(), anyList())).thenAnswer(call -> {
@@ -767,6 +784,8 @@ class AgentRuntimeTest {
                 .thenReturn(new ContextPreflight.PreparedContext(List.of(new UserMessage("Tạo bài tập Quản lý Thư viện")),
                         "Chờ tạo câu kiểm tra", 10, 10, 30));
         LlmClient llm = mock(LlmClient.class);
+        when(llm.classifyCreationIntent(any(), any())).thenReturn(new LlmClient.CreationIntent(
+                LlmClient.CreationTarget.ASSIGNMENT, "", false));
         when(llm.chooseRelevantTools(anyString(), anyList()))
                 .thenReturn(List.of("createAssignment", "createTestPlan"));
         when(llm.streamAgentTurn(anyString(), anyList(), anyList())).thenAnswer(call -> {
@@ -803,6 +822,8 @@ class AgentRuntimeTest {
                 .thenReturn(new ContextPreflight.PreparedContext(List.of(new UserMessage("Tạo câu kiểm tra API thêm sách")),
                         "Chờ tạo bước chấm", 10, 10, 30));
         LlmClient llm = mock(LlmClient.class);
+        when(llm.classifyCreationIntent(any(), any())).thenReturn(new LlmClient.CreationIntent(
+                LlmClient.CreationTarget.PLAN, "", false));
         when(llm.chooseRelevantTools(anyString(), anyList()))
                 .thenReturn(List.of("createTestStep", "createTestPlan", "listVisibleAssignments"));
         when(llm.streamAgentTurn(anyString(), anyList(), anyList())).thenAnswer(call -> {
@@ -838,6 +859,8 @@ class AgentRuntimeTest {
                 .thenReturn(new ContextPreflight.PreparedContext(List.of(new UserMessage("Tạo câu kiểm tra và các bước chấm")),
                         "", 10, 10, 30));
         LlmClient llm = mock(LlmClient.class);
+        when(llm.classifyCreationIntent(any(), any())).thenReturn(new LlmClient.CreationIntent(
+                LlmClient.CreationTarget.PLAN_WITH_STEPS, "", false));
         when(llm.chooseRelevantTools(anyString(), anyList()))
                 .thenReturn(List.of("createTestPlan", "createTestQuestion"));
         when(llm.streamAgentTurn(anyString(), anyList(), anyList())).thenAnswer(call -> {
@@ -861,6 +884,76 @@ class AgentRuntimeTest {
     }
 
     @Test
+    void writerFoundBySearchToolsStaysCallableWhenItDiffersFromCreationIntent() {
+        var mapper = new JacksonConfig().objectMapper();
+        ToolRegistry registry = new ToolRegistry(List.of(
+                lecturerTool("createTestQuestion", EffectType.DOMAIN_WRITE, Set.of(), Set.of()),
+                lecturerTool("createTestStep", EffectType.DOMAIN_WRITE, Set.of(), Set.of())), mapper);
+        ContextPreflight preflight = mock(ContextPreflight.class);
+        when(preflight.prepare(any(), any(), anySet(), anyString(), anyList(), anyList()))
+                .thenReturn(new ContextPreflight.PreparedContext(
+                        List.of(new UserMessage("tạo tiếp đi tạo hàng loạt ấy thêm nhiều câu nữa")), "", 10, 10, 30));
+        LlmClient llm = mock(LlmClient.class);
+        when(llm.classifyCreationIntent(any(), any())).thenReturn(new LlmClient.CreationIntent(
+                LlmClient.CreationTarget.STEP, "", false));
+        when(llm.chooseRelevantTools(anyString(), anyList())).thenAnswer(call ->
+                ((String) call.getArgument(0)).contains("test question")
+                        ? List.of("createTestQuestion") : List.of("createTestStep"));
+        AtomicInteger calls = new AtomicInteger();
+        when(llm.streamAgentTurn(anyString(), anyList(), anyList())).thenAnswer(call -> {
+            List<ToolCallback> callbacks = call.getArgument(2);
+            if (calls.getAndIncrement() == 0) {
+                assertFalse(callbacks.stream().anyMatch(cb -> cb.getToolDefinition().name().equals("createTestQuestion")));
+                return Flux.just(callbacks.stream().filter(cb -> cb.getToolDefinition().name().equals("search_tools"))
+                        .findFirst().orElseThrow().call("{\"query\":\"create test question with steps\"}"));
+            }
+            assertTrue(callbacks.stream().anyMatch(cb -> cb.getToolDefinition().name().equals("createTestQuestion")));
+            return Flux.just("Đang chuẩn bị các câu kiểm tra.");
+        });
+        AgentRuntime runtime = new AgentRuntime(registry, new ToolSelector(registry), preflight,
+                mock(ToolResultStore.class), mock(ConversationRepository.class), mock(MessageRepository.class),
+                mapper, new AgentProperties());
+        AgentContext context = new AgentContext(UUID.randomUUID(), "", Set.of("ROLE_LECTURER"),
+                UUID.randomUUID(), UUID.randomUUID(), "");
+
+        assertEquals("Đang chuẩn bị các câu kiểm tra.", runtime.execute(context, "system",
+                "tạo tiếp đi tạo hàng loạt ấy thêm nhiều câu nữa", llm, delta -> {}, (tool, result) -> {}));
+        assertEquals(2, calls.get());
+    }
+
+    @Test
+    void loadsToolOnceWithoutRetryWhenSpringAiFindsNoCallbackForIt() {
+        var mapper = new JacksonConfig().objectMapper();
+        ToolRegistry registry = new ToolRegistry(List.of(
+                lecturerTool("createTestQuestion", EffectType.DOMAIN_WRITE, Set.of(), Set.of())), mapper);
+        ContextPreflight preflight = mock(ContextPreflight.class);
+        when(preflight.prepare(any(), any(), anySet(), anyString(), anyList(), anyList()))
+                .thenReturn(new ContextPreflight.PreparedContext(List.of(new UserMessage("tạo tiếp")), "", 10, 10, 30));
+        LlmClient llm = mock(LlmClient.class);
+        AtomicInteger calls = new AtomicInteger();
+        when(llm.streamAgentTurn(anyString(), anyList(), anyList())).thenAnswer(call -> {
+            List<ToolCallback> callbacks = call.getArgument(2);
+            boolean listed = callbacks.stream().anyMatch(cb -> cb.getToolDefinition().name().equals("createTestQuestion"));
+            if (calls.getAndIncrement() == 0) {
+                assertFalse(listed);
+                return Flux.error(new AiProviderException(new IllegalStateException(
+                        "No ToolCallback found for tool name: createTestQuestion")));
+            }
+            assertTrue(listed);
+            return Flux.just("Đã nạp công cụ");
+        });
+        AgentRuntime runtime = new AgentRuntime(registry, new ToolSelector(registry), preflight,
+                mock(ToolResultStore.class), mock(ConversationRepository.class), mock(MessageRepository.class),
+                mapper, new AgentProperties());
+        AgentContext context = new AgentContext(UUID.randomUUID(), "", Set.of("ROLE_LECTURER"),
+                UUID.randomUUID(), UUID.randomUUID(), "");
+
+        assertEquals("Đã nạp công cụ", runtime.execute(context, "system", "tạo tiếp", llm,
+                delta -> {}, (tool, result) -> {}));
+        assertEquals(2, calls.get());
+    }
+
+    @Test
     void repairsPlanClarificationOnceForExplicitStepRequest() {
         var mapper = new JacksonConfig().objectMapper();
         ToolRegistry registry = new ToolRegistry(List.of(
@@ -871,6 +964,9 @@ class AgentRuntimeTest {
                 .thenAnswer(call -> new ContextPreflight.PreparedContext(
                         List.copyOf(call.getArgument(5, List.class)), "Chờ tạo câu kiểm tra", 10, 10, 30));
         LlmClient llm = mock(LlmClient.class);
+        reviewReply(llm, "name và sequenceOrder", List.of(), false, true, false);
+        when(llm.classifyCreationIntent(any(), any())).thenReturn(new LlmClient.CreationIntent(
+                LlmClient.CreationTarget.STEP, "", false));
         when(llm.chooseRelevantTools(anyString(), anyList())).thenReturn(List.of("createTestPlan"));
         AtomicInteger calls = new AtomicInteger();
         when(llm.streamAgentTurn(anyString(), anyList(), anyList())).thenAnswer(call -> {
@@ -938,6 +1034,8 @@ class AgentRuntimeTest {
                 .thenReturn(new ContextPreflight.PreparedContext(List.of(new UserMessage("tạo bước chấm cho Kiểm tra API thêm sách")),
                         "Đang chờ name và sequenceOrder để tạo câu kiểm tra", 10, 10, 30));
         LlmClient llm = mock(LlmClient.class);
+        when(llm.classifyCreationIntent(any(), any())).thenReturn(new LlmClient.CreationIntent(
+                LlmClient.CreationTarget.STEP, "", false));
         when(llm.chooseRelevantTools(anyString(), anyList()))
                 .thenReturn(List.of("createTestPlan", "createTestQuestion", "createTestStep",
                         "listVisibleAssignments", "listTestPlans"));
@@ -992,6 +1090,8 @@ class AgentRuntimeTest {
                 .thenReturn(new ContextPreflight.PreparedContext(List.of(new UserMessage("ok cứ tạo theo mẫu bạn gợi ý")),
                         "Chờ tạo câu kiểm tra", 10, 10, 30));
         LlmClient llm = mock(LlmClient.class);
+        when(llm.classifyCreationIntent(any(), any())).thenReturn(new LlmClient.CreationIntent(
+                LlmClient.CreationTarget.STEP, "", true));
         when(llm.chooseRelevantTools(anyString(), anyList()))
                 .thenReturn(List.of("createTestPlan", "createTestStep"));
         when(llm.streamAgentTurn(anyString(), anyList(), anyList())).thenAnswer(call -> {
@@ -1049,6 +1149,7 @@ class AgentRuntimeTest {
                 .thenReturn(new ContextPreflight.PreparedContext(List.of(new UserMessage(
                         "tạo giúp tôi step kiểm tra của bài tập 3 câu Kiểm tra mẫu")), "", 10, 10, 30));
         LlmClient llm = mock(LlmClient.class);
+        reviewReply(llm, "Bạn xác nhận", List.of(), false, false, true);
         when(llm.chooseRelevantTools(anyString(), anyList())).thenReturn(List.of("createTestStep"));
         when(llm.streamAgentTurn(anyString(), anyList(), anyList()))
                 .thenReturn(Flux.just("Mình sẽ tạo step kiểm tra. Bạn xác nhận nhé?"));
@@ -1084,6 +1185,7 @@ class AgentRuntimeTest {
         String proposal = "Đề xuất bước 3: GET /books, kỳ vọng 200. " + "Chi tiết kiểm tra. ".repeat(40)
                 + "Bạn xác nhận để tôi tạo bước này nhé?";
         LlmClient llm = mock(LlmClient.class);
+        reviewReply(llm, "Bạn xác nhận", List.of(), false, false, true);
         when(llm.chooseRelevantTools(anyString(), anyList())).thenReturn(List.of("createTestStep"));
         when(llm.streamAgentTurn(anyString(), anyList(), anyList())).thenReturn(Flux.just(proposal));
         AgentProperties props = new AgentProperties();
@@ -1116,6 +1218,7 @@ class AgentRuntimeTest {
                 .thenReturn(new ContextPreflight.PreparedContext(List.of(new UserMessage("thêm bước tiếp")),
                         "", 10, 10, 30));
         LlmClient llm = mock(LlmClient.class);
+        reviewReply(llm, "Bạn xác nhận", List.of(), false, false, true);
         when(llm.chooseRelevantTools(anyString(), anyList())).thenReturn(List.of("createTestStep"));
         when(llm.streamAgentTurn(anyString(), anyList(), anyList()))
                 .thenReturn(Flux.just("Bước 3: chạy SELECT COUNT(*) FROM books, mong đợi 1. Bạn xác nhận để tôi tạo nhé?"));
@@ -1153,6 +1256,7 @@ class AgentRuntimeTest {
                 .thenReturn(new ContextPreflight.PreparedContext(List.of(new UserMessage("bài tập 4")),
                         "", 10, 10, 30));
         LlmClient llm = mock(LlmClient.class);
+        reviewReply(llm, "(assignmentId)", List.of("assignmentId"), false, false, false);
         when(llm.streamAgentTurn(anyString(), anyList(), anyList()))
                 .thenReturn(Flux.just("Mình chưa tìm thấy bài tập 4 (assignmentId). Bạn cho biết tên đầy đủ hoặc lớp của bài tập 4 nhé?"));
         AgentProperties props = new AgentProperties();
@@ -1193,6 +1297,7 @@ class AgentRuntimeTest {
         when(store.offer(anyString(), any(), anyInt())).thenAnswer(call ->
                 new ToolResultStore.ToolResultDelivery(call.getArgument(0), true, null, null, "full", 0));
         LlmClient llm = mock(LlmClient.class);
+        reviewReply(llm, "classId của Lớp mẫu", List.of("classId"), false, false, false);
         AtomicInteger calls = new AtomicInteger();
         when(llm.streamAgentTurn(anyString(), anyList(), anyList())).thenAnswer(call -> {
             List<ToolCallback> callbacks = call.getArgument(2);
@@ -1258,6 +1363,7 @@ class AgentRuntimeTest {
         when(store.offer(anyString(), any(), anyInt())).thenAnswer(call ->
                 new ToolResultStore.ToolResultDelivery(call.getArgument(0), true, null, null, "full", 0));
         LlmClient llm = mock(LlmClient.class);
+        reviewReply(llm, "assignmentId và planId", List.of("assignmentId", "planId"), false, false, false);
         AtomicInteger calls = new AtomicInteger();
         when(llm.streamAgentTurn(anyString(), anyList(), anyList())).thenAnswer(call -> {
             int step = calls.getAndIncrement();
@@ -1357,6 +1463,7 @@ class AgentRuntimeTest {
         when(store.offer(anyString(), any(), anyInt())).thenAnswer(call ->
                 new ToolResultStore.ToolResultDelivery(call.getArgument(0), true, null, null, "full", 0));
         LlmClient llm = mock(LlmClient.class);
+        when(llm.classifyPendingActionReply(anyString(), anyString())).thenReturn(LlmClient.ApprovalDecision.CONFIRM);
         when(llm.chooseRelevantTools(contains("GET /status"), anyList())).thenReturn(List.of("createTestStep"));
         when(llm.streamAgentTurn(anyString(), anyList(), anyList())).thenAnswer(call -> {
             assertTrue(((String) call.getArgument(0)).contains("chưa có pending action"));
@@ -1400,6 +1507,7 @@ class AgentRuntimeTest {
         when(store.offer(anyString(), any(), anyInt())).thenAnswer(call ->
                 new ToolResultStore.ToolResultDelivery(call.getArgument(0), true, null, null, "full", 0));
         LlmClient llm = mock(LlmClient.class);
+        reviewReply(llm, "Bạn có đồng ý", List.of(), false, false, true);
         when(llm.chooseRelevantTools(anyString(), anyList())).thenReturn(List.of("createTestStep"));
         AtomicInteger calls = new AtomicInteger();
         when(llm.streamAgentTurn(anyString(), anyList(), anyList())).thenAnswer(call -> {
@@ -1439,6 +1547,7 @@ class AgentRuntimeTest {
         when(preflight.prepare(any(), any(), anySet(), anyString(), anyList(), anyList()))
                 .thenReturn(new ContextPreflight.PreparedContext(List.of(new UserMessage("bài tập 4")), "", 10, 10, 30));
         LlmClient llm = mock(LlmClient.class);
+        reviewReply(llm, "Bạn cho biết bài tập 4", List.of(), true, false, false);
         when(llm.chooseRelevantTools(anyString(), anyList())).thenReturn(List.of("createTestStep"));
         AtomicInteger normalCalls = new AtomicInteger();
         when(llm.streamAgentTurn(anyString(), anyList(), anyList())).thenAnswer(call -> {
@@ -1534,6 +1643,7 @@ class AgentRuntimeTest {
         when(preflight.prepare(any(), any(), anySet(), anyString(), anyList(), anyList()))
                 .thenReturn(new ContextPreflight.PreparedContext(List.of(new UserMessage("thêm bước")), "", 10, 0, 20));
         LlmClient llm = mock(LlmClient.class);
+        reviewReply(llm, "Bạn xác nhận", List.of(), false, false, true);
         when(llm.chooseRelevantTools(anyString(), anyList())).thenReturn(List.of("createTestStep"));
         when(llm.streamAgentTurn(anyString(), anyList(), anyList(), isNull(), any()))
                 .thenReturn(Flux.just("Đề xuất bước 3: GET /books. " + "Chi tiết kiểm tra. ".repeat(12)
@@ -1692,6 +1802,7 @@ class AgentRuntimeTest {
                 "status", "FAILED", "result", ToolResult.error("DOMAIN_REJECTED",
                         "API từ chối (400 BAD_REQUEST): HTTP_REQUEST: missing or empty 'path'", false)));
         LlmClient llm = mock(LlmClient.class);
+        when(llm.classifyPendingActionReply(anyString(), anyString())).thenReturn(LlmClient.ApprovalDecision.CONFIRM);
         AgentRuntime runtime = new AgentRuntime(registry, new ToolSelector(registry), mock(ContextPreflight.class),
                 mock(ToolResultStore.class), mock(ConversationRepository.class), mock(MessageRepository.class),
                 mapper, new AgentProperties(), approvals);
@@ -1705,7 +1816,7 @@ class AgentRuntimeTest {
         assertTrue(reply.contains("HTTP_REQUEST: missing or empty 'path'"));
         assertEquals(List.of("tool.started", "tool.failed"),
                 events.stream().map(AgentRuntime.RuntimeEvent::type).toList());
-        verify(llm, never()).classifyPendingActionReply(anyString(), anyString());
+        verify(llm).classifyPendingActionReply(eq("có"), anyString());
         assertFalse(reply.contains("Trạng thái: FAILED"));
     }
 
@@ -2359,6 +2470,7 @@ class AgentRuntimeTest {
         when(store.offer(anyString(), any(), anyInt()))
                 .thenReturn(new ToolResultStore.ToolResultDelivery("ok", true, null, null, "full", 0));
         LlmClient llm = mock(LlmClient.class);
+        reviewReply(llm, "Bạn cung cấp assignmentId", List.of(), true, false, false);
         when(llm.streamAgentTurn(anyString(), anyList(), anyList())).thenReturn(
                 Flux.just("Bạn cung cấp assignmentId của bài tập 4 được không?"),
                 Flux.just("Mình đã tìm thấy Bài tập 4 và có thể tạo câu kiểm tra."));
@@ -2409,6 +2521,7 @@ class AgentRuntimeTest {
         when(preflight.prepare(any(), any(), anySet(), anyString(), anyList(), anyList()))
                 .thenReturn(new ContextPreflight.PreparedContext(List.of(new UserMessage("bài tập 4")), "", 10, 10, 30));
         LlmClient llm = mock(LlmClient.class);
+        reviewReply(llm, "Bạn cung cấp assignmentId", List.of(), true, false, false);
         when(llm.streamAgentTurn(anyString(), anyList(), anyList())).thenReturn(
                 Flux.just("Bạn cung cấp assignmentId của bài tập 4 được không?"),
                 Flux.just("Mình chưa xác định được bài tập 4. Bạn cho mình tên bài tập đầy đủ nhé?"));
@@ -2463,6 +2576,7 @@ class AgentRuntimeTest {
         when(store.offer(anyString(), any(), anyInt()))
                 .thenReturn(new ToolResultStore.ToolResultDelivery("ok", true, null, null, "full", 0));
         LlmClient llm = mock(LlmClient.class);
+        reviewReply(llm, "lớp nào", List.of(), true, false, false);
         when(llm.streamAgentTurn(anyString(), anyList(), anyList())).thenReturn(
                 Flux.just("Bạn muốn làm việc với lớp nào?"),
                 Flux.just("Mình chưa xác định được lớp 4. Bạn cho mình tên lớp đầy đủ nhé?"));
@@ -2588,6 +2702,8 @@ class AgentRuntimeTest {
                 )));
 
         LlmClient llm = mock(LlmClient.class);
+        when(llm.classifyPendingActionReply(anyString(), anyString())).thenReturn(LlmClient.ApprovalDecision.CONFIRM);
+        when(llm.findPlanFollowUp(any(), anyList())).thenReturn(new LlmClient.PlanFollowUp(0, false));
         when(llm.chooseRelevantTools(anyString(), anyList())).thenReturn(List.of("createTestStep"));
         when(llm.generateConfirmedActionReply(any(), any(), any(), any()))
                 .thenReturn("Đã cập nhật bước 1 thành công.");
