@@ -16,6 +16,7 @@ import vn.edu.ptit.web_grading_system.course_service.dto.internal.AssignmentOwne
 import vn.edu.ptit.web_grading_system.course_service.dto.internal.DryRunReport;
 import vn.edu.ptit.web_grading_system.course_service.dto.internal.DryRunRequest;
 import vn.edu.ptit.web_grading_system.course_service.dto.internal.InternalPlanDto;
+import vn.edu.ptit.web_grading_system.course_service.dto.internal.InternalPlanWeightDto;
 import vn.edu.ptit.web_grading_system.course_service.entity.StepType;
 import vn.edu.ptit.web_grading_system.course_service.service.StepConfigValidator;
 import vn.edu.ptit.web_grading_system.course_service.service.TestPlanService;
@@ -24,6 +25,7 @@ import io.micrometer.tracing.Span;
 import io.micrometer.tracing.Tracer;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -69,6 +71,13 @@ public class InternalAssignmentController {
     @GetMapping("/{id}/plans")
     public ResponseEntity<List<InternalPlanDto>> plans(@PathVariable UUID id) {
         return ResponseEntity.ok(testPlanService.internalPlans(id));
+    }
+
+    /** Plan weights of many assignments at once; POST because the id list can be long. */
+    @PostMapping("/plan-weights")
+    public ResponseEntity<Map<UUID, List<InternalPlanWeightDto>>> planWeights(
+            @RequestBody List<UUID> assignmentIds) {
+        return ResponseEntity.ok(testPlanService.internalPlanWeights(assignmentIds));
     }
 
     @GetMapping("/{id}/exists")

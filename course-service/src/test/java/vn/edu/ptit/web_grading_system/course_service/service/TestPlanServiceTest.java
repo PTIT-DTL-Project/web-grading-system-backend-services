@@ -227,4 +227,28 @@ class TestPlanServiceTest {
         var stepRes = service.updateStep(ASSIGNMENT_ID, OWNER, PLAN_ID, UUID.randomUUID(), req);
         assertEquals("old note", stepRes.getDescription());
     }
+
+    @Test
+    void internalPlanWeights_groupsByAssignment_keepsEmpty_omitsUnknown() {
+        UUID withPlans = UUID.randomUUID();
+        UUID withoutPlans = UUID.randomUUID();
+        UUID unknown = UUID.randomUUID();
+        UUID planA = UUID.randomUUID();
+        UUID planB = UUID.randomUUID();
+        Mockito.when(assignmentRepo.findAllById(List.of(withPlans, withoutPlans, unknown))).thenReturn(List.of(
+                Assignment.builder().id(withPlans).build(), Assignment.builder().id(withoutPlans).build()));
+        Mockito.when(planRepo.findAllByAssignmentIdIn(java.util.Set.of(withPlans, withoutPlans))).thenReturn(List.of(
+                TestPlan.builder().id(planA).assignmentId(withPlans).weight(3).build(),
+                TestPlan.builder().id(planB).assignmentId(withPlans).weight(1).build()));
+
+        var out = service.internalPlanWeights(List.of(withPlans, withoutPlans, unknown));
+
+        assertEquals(java.util.Set.of(withPlans, withoutPlans), out.keySet());
+        assertEquals(List.of(
+                new vn.edu.ptit.web_grading_system.course_service.dto.internal.InternalPlanWeightDto(planA, 3),
+                new vn.edu.ptit.web_grading_system.course_service.dto.internal.InternalPlanWeightDto(planB, 1)),
+                out.get(withPlans));
+        assertTrue(out.get(withoutPlans).isEmpty());
+        assertTrue(service.internalPlanWeights(List.of()).isEmpty());
+    }
 }
