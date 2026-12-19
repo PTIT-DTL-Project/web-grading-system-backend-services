@@ -266,6 +266,80 @@ class DomainApiToolTest {
         server.verify();
     }
 
+    private static String question(String name, int order, String steps) {
+        return "{\"plan\":{\"name\":\"" + name + "\",\"sequenceOrder\":" + order + ",\"weight\":2},\"steps\":[" + steps + "]}";
+    }
+
+    private static String httpStep(int order, String path) {
+        return "{\"stepOrder\":" + order + ",\"name\":\"Gọi " + path + "\",\"stepType\":\"HTTP_REQUEST\",\"config\":{\"method\":\"GET\",\"path\":\"" + path + "\",\"expected_status\":200}}";
+    }
+
+    private DomainApiTool questionsTool(RestClient client) {
+        return new DomainApiTool("createTestQuestions", "Tạo nhiều câu", "ROLE_LECTURER", "POST",
+                "/api/v1/assignments/{assignmentId}/plans/batch-with-steps",
+                new String[]{"assignmentId"}, new String[]{}, true, null, client, mapper);
+    }
+
+    private com.fasterxml.jackson.databind.JsonNode questionsArgs(UUID assignmentId, String... questions) throws Exception {
+        return mapper.readTree("{\"assignmentId\":\"" + assignmentId + "\",\"payload\":{\"questions\":["
+                + String.join(",", questions) + "]}}");
+    }
+
+    @Test
+    void createTestQuestionsValidatesEachQuestionThenWritesAllInOneCall() throws Exception {
+        RestClient.Builder builder = RestClient.builder().baseUrl("http://course.local");
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        UUID assignmentId = UUID.randomUUID();
+        for (String name : java.util.List.of("Q1", "Q2")) {
+            server.expect(requestTo("http://course.local/api/v1/internal/test-plans/validate"))
+                    .andExpect(jsonPath("$.plan.name").value(name))
+                    .andRespond(withSuccess("{\"valid\":true,\"errors\":[]}", MediaType.APPLICATION_JSON));
+        }
+        server.expect(requestTo("http://course.local/api/v1/assignments/" + assignmentId + "/plans/batch-with-steps"))
+                .andExpect(method(org.springframework.http.HttpMethod.POST))
+                .andExpect(jsonPath("$.questions.length()").value(2))
+                .andRespond(withSuccess("{\"data\":[{\"name\":\"Q1\"},{\"name\":\"Q2\"}]}", MediaType.APPLICATION_JSON));
+        AgentContext context = new AgentContext(UUID.randomUUID(), "", Set.of("ROLE_LECTURER"),
+                UUID.randomUUID(), UUID.randomUUID(), "secret");
+
+        ToolResult result = questionsTool(builder.build()).execute(questionsArgs(assignmentId,
+                question("Q1", 1, httpStep(1, "/a")), question("Q2", 2, httpStep(1, "/b"))), context);
+
+        assertTrue(result.isSuccess(), result.getMessage());
+        assertEquals(2, ((com.fasterxml.jackson.databind.JsonNode) result.getData()).size());
+        server.verify();
+    }
+
+    @Test
+    void createTestQuestionsRejectsBadBatchBeforeApprovalAndSaysWhere() throws Exception {
+        DomainApiTool tool = questionsTool(RestClient.create("http://localhost:1"));
+        UUID id = UUID.randomUUID();
+        String ok = question("Q1", 1, httpStep(1, "/a"));
+        assertNull(tool.validateArguments(questionsArgs(id, ok, question("Q2", 2, httpStep(1, "/b")))));
+        assertEquals("INVALID_ARGUMENTS", tool.validateArguments(questionsArgs(id)).getCode());
+        assertEquals("INVALID_ARGUMENTS", tool.validateArguments(questionsArgs(id,
+                java.util.stream.IntStream.range(0, 11).mapToObj(i -> question("Q", i, httpStep(1, "/a")))
+                        .toArray(String[]::new))).getCode());
+        for (String bad : java.util.List.of(question("Q2", 1, httpStep(1, "/b")), question("Q2", 2, ""),
+                question("Q2", 2, httpStep(1, "b")), question("Q2", 2, httpStep(1, "/b") + "," + httpStep(1, "/c")))) {
+            ToolResult invalid = tool.validateArguments(questionsArgs(id, ok, bad));
+            assertNotNull(invalid, bad);
+            assertTrue(invalid.getMessage().contains("payload.questions[1]"), invalid.getMessage());
+        }
+    }
+
+    @Test
+    void createTestQuestionsPreviewShowsEveryQuestionAndStep() throws Exception {
+        String preview = questionsTool(RestClient.create("http://localhost:1")).summarize(questionsArgs(UUID.randomUUID(),
+                question("Thêm sách", 3, httpStep(1, "/books")),
+                question("Xóa sách", 4, httpStep(1, "/books/1") + "," + httpStep(2, "/books/2"))));
+        for (String part : java.util.List.of("2 câu kiểm tra", "Câu 3: Thêm sách", "Câu 4: Xóa sách", "Trọng số 2, 2 bước",
+                "GET /books |", "GET /books/1", "GET /books/2", "đồng ý tạo cả **2 câu**")) {
+            assertTrue(preview.contains(part), part + "\n" + preview);
+        }
+        assertFalse(preview.contains("gõ **tiếp**"));
+    }
+
     @Test
     void updateAssignmentSendsOnlyChangesAndKeepsCurrentTitleAndTopic() throws Exception {
         RestClient.Builder builder = RestClient.builder().baseUrl("http://course.local");

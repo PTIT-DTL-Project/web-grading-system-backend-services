@@ -24,6 +24,14 @@ class CreationIntentParsingTest {
     }
 
     @Test
+    void readsSeveralQuestionsFlagAndDefaultsItToFalse() {
+        assertTrue(LlmClient.parseCreationIntent(
+                "{\"target\":\"PLAN_WITH_STEPS\",\"task\":\"Tạo 4 câu\",\"severalQuestions\":true}").severalQuestions());
+        assertFalse(LlmClient.parseCreationIntent(
+                "{\"target\":\"PLAN_WITH_STEPS\",\"task\":\"Tạo 1 câu\"}").severalQuestions());
+    }
+
+    @Test
     void fallsBackToNoneForUnknownOrMalformedAnswers() {
         assertSame(LlmClient.CreationIntent.NONE, LlmClient.parseCreationIntent("STEP"));
         assertSame(LlmClient.CreationIntent.NONE, LlmClient.parseCreationIntent("{\"target\":\"DELETE\"}"));

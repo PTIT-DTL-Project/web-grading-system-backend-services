@@ -77,6 +77,7 @@ public class AgentRuntime {
     private static final String UNSAVED_PROPOSAL_PREFIX =
             "Đề xuất dưới đây chưa được lưu thành thao tác chờ xác nhận:\n\n";
     private static final int FINAL_STREAM_HOLDBACK_CHARS = 96;
+    private static final String QUESTION_BATCH_TOOL = "createTestQuestions";
     private enum LookupPhase { NORMAL, SEARCH, READ }
 
     public static class EmptyModelResponseException extends IllegalStateException {
@@ -181,7 +182,10 @@ public class AgentRuntime {
                     }
                     if (approvalSucceeded) {
                         Optional<OrderedWritePlanService.Plan> nextWrite = approvalService.activeWritePlan(context);
-                        if (action.taskId() != null && nextWrite.isEmpty()) {
+                        // A question batch is the whole request: without this stop, an outline still in the
+                        // chat reads as an unfinished plan and the same questions get proposed again.
+                        if ((action.taskId() != null || QUESTION_BATCH_TOOL.equals(action.toolName()))
+                                && nextWrite.isEmpty()) {
                             onFinalDelta.accept(completion);
                             return completion;
                         }
@@ -253,8 +257,9 @@ public class AgentRuntime {
         String creationRequest = intent.task().isBlank() || latestUserText == null ? latestUserText : intent.task();
         String suggestedCreation = intent.acceptsSuggestion() ? lastAssistantMessage(context) : "";
         boolean stepTarget = creationTarget == CreationTarget.STEP;
-        log.info("AI runId={} creationIntent={} acceptsSuggestion={}",
-                context.runId(), creationTarget, intent.acceptsSuggestion());
+        boolean questionBatch = intent.severalQuestions() && registry.find(QUESTION_BATCH_TOOL).isPresent();
+        log.info("AI runId={} creationIntent={} acceptsSuggestion={} questionBatch={}",
+                context.runId(), creationTarget, intent.acceptsSuggestion(), questionBatch);
         if (creationRequest != null && !creationRequest.equals(latestUserText)) {
             systemPrompt += "\nYÊU CẦU ĐANG TIẾP NỐI: " + creationRequest
                     + "\nTin nhắn mới nhất bổ sung chỉ dẫn cho yêu cầu này. Chỉ chuyển tác vụ khi người dùng nêu rõ tác vụ mới.";
@@ -272,7 +277,12 @@ public class AgentRuntime {
         } else if (creationTarget == CreationTarget.PLAN || creationTarget == CreationTarget.PLAN_WITH_STEPS) {
             systemPrompt += "\nYÊU CẦU HIỆN TẠI: tạo CÂU KIỂM TRA trong bài tập đã có. "
                     + "Tra cứu bài tập theo tên và các câu hiện có để chọn sequenceOrder. "
-                    + (creationTarget == CreationTarget.PLAN_WITH_STEPS
+                    + (creationTarget == CreationTarget.PLAN_WITH_STEPS && questionBatch
+                    ? "Người dùng muốn NHIỀU câu cho cùng một bài tập; soạn đầy đủ tất cả các câu và mọi bước chấm, "
+                    + "rồi gọi createTestQuestions MỘT lần với toàn bộ các câu để người dùng xem và duyệt một lần. "
+                    + "Không trình khung chung chung, không hỏi lần lượt từng câu, không chỉ gửi câu đầu tiên. "
+                    + "Mỗi câu có sequenceOrder riêng, nối tiếp các câu đã có. Tối đa 10 câu mỗi lần; nếu cần hơn thì gửi 10 câu đầu. "
+                    : creationTarget == CreationTarget.PLAN_WITH_STEPS
                     ? "Người dùng muốn tạo câu cùng các bước; dùng createTestQuestion cho thao tác ghi để tạo trọn gói cả câu và toàn bộ các bước trong một transaction và một lần duyệt. "
                     : "Chỉ dùng createTestPlan cho thao tác ghi khi người dùng chỉ muốn tạo câu rỗng không có bước chấm. ")
                     + "Không chuyển sang tạo riêng bước chấm; hỏi đúng dữ liệu còn thiếu.";
@@ -315,6 +325,7 @@ public class AgentRuntime {
         List<String> proposedTools;
         try {
             proposedTools = selector.selectFromModel(toolRequest, context.roles(), llm);
+            if (questionBatch) proposedTools = mergeQuestionWriters(proposedTools);
             selected.addAll(proposedTools);
         } catch (AiProviderException error) {
             log.warn("AI runId={} phase=toolSelection errorType={}",
@@ -353,7 +364,7 @@ public class AgentRuntime {
                     + (unpersistedProposal.isBlank() ? "" : "\n" + unpersistedProposal);
             retainOnlyCurrentWriter(selected, plan.currentTool());
         } else if (creationTarget != CreationTarget.NONE) {
-            constrainCreationWrites(selected, creationTarget);
+            constrainCreationWrites(selected, creationTarget, questionBatch);
         }
         if (activeWritePlan.isEmpty() && stepTarget) {
             selected.add("createTestStep");
@@ -365,7 +376,7 @@ public class AgentRuntime {
         } else if (activeWritePlan.isEmpty() && creationTarget == CreationTarget.PLAN) {
             selected.add("createTestPlan");
         } else if (activeWritePlan.isEmpty() && creationTarget == CreationTarget.PLAN_WITH_STEPS) {
-            selected.add("createTestQuestion");
+            selected.add(questionBatch ? QUESTION_BATCH_TOOL : "createTestQuestion");
         }
         log.info("AI runId={} phase=toolSelection selectedTools={}", context.runId(), selected);
         AgentTrace.record(context.runId(), context.gatewaySecret(), "tool.selection.result", Map.of(
@@ -886,11 +897,32 @@ public class AgentRuntime {
         return request.toString();
     }
 
-    private void constrainCreationWrites(Set<String> selected, CreationTarget target) {
+    /**
+     * Turns "one write per question" into one batch write. The selector may still answer with
+     * createTestQuestion four times, which would start an ordered plan asking for approval four times.
+     */
+    private List<String> mergeQuestionWriters(List<String> proposed) {
+        List<String> merged = new ArrayList<>();
+        String previousWriter = null;
+        for (String name : proposed) {
+            boolean write = registry.find(name)
+                    .map(tool -> tool.getDefinition().effectType() == EffectType.DOMAIN_WRITE).orElse(false);
+            if (!write) {
+                merged.add(name);
+                continue;
+            }
+            String writer = Set.of("createTestPlan", "createTestQuestion").contains(name) ? QUESTION_BATCH_TOOL : name;
+            if (!QUESTION_BATCH_TOOL.equals(writer) || !writer.equals(previousWriter)) merged.add(writer);
+            previousWriter = writer;
+        }
+        return merged;
+    }
+
+    private void constrainCreationWrites(Set<String> selected, CreationTarget target, boolean questionBatch) {
         Set<String> writers = switch (target) {
             case ASSIGNMENT -> Set.of("createAssignment");
             case PLAN -> Set.of("createTestPlan");
-            case PLAN_WITH_STEPS -> Set.of("createTestQuestion");
+            case PLAN_WITH_STEPS -> Set.of(questionBatch ? QUESTION_BATCH_TOOL : "createTestQuestion");
             case STEP -> Set.of("createTestStep", "createTestSteps");
             default -> Set.of();
         };

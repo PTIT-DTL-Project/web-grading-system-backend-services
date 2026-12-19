@@ -228,6 +228,75 @@ class TestPlanServiceTest {
         assertEquals("old note", stepRes.getDescription());
     }
 
+    private static vn.edu.ptit.web_grading_system.course_service.dto.request.CreateQuestionRequest question(
+            String name, int order, String path, int... stepOrders) {
+        CreatePlanRequest plan = new CreatePlanRequest();
+        plan.setName(name);
+        plan.setSequenceOrder(order);
+        var question = new vn.edu.ptit.web_grading_system.course_service.dto.request.CreateQuestionRequest();
+        question.setPlan(plan);
+        question.setSteps(java.util.Arrays.stream(stepOrders).mapToObj(stepOrder -> {
+            CreateStepRequest step = new CreateStepRequest();
+            step.setStepOrder(stepOrder);
+            step.setName("bước " + stepOrder);
+            step.setStepType(StepType.HTTP_REQUEST);
+            step.setConfig(new ObjectMapper().readTree("{\"method\":\"GET\",\"path\":\"" + path + "\"}"));
+            return step;
+        }).toList());
+        return question;
+    }
+
+    private List<PlanResponse> createAll(
+            vn.edu.ptit.web_grading_system.course_service.dto.request.CreateQuestionRequest... questions) {
+        var request = new vn.edu.ptit.web_grading_system.course_service.dto.request.CreateQuestionsRequest();
+        request.setQuestions(List.of(questions));
+        return service.createQuestions(ASSIGNMENT_ID, OWNER, request);
+    }
+
+    @Test
+    void createQuestions_savesEveryQuestionWithItsOwnSteps() {
+        stubOwnedAssignment();
+        Mockito.when(planRepo.saveAll(Mockito.any())).thenAnswer(inv -> {
+            List<TestPlan> plans = inv.getArgument(0);
+            plans.forEach(plan -> plan.setId(UUID.randomUUID()));
+            return plans;
+        });
+
+        List<PlanResponse> created = createAll(question("Q1", 1, "/a", 2, 1), question("Q2", 2, "/b", 1));
+
+        assertEquals(List.of("Q1", "Q2"), created.stream().map(PlanResponse::getName).toList());
+        assertEquals(List.of(1, 2), created.get(0).getSteps().stream().map(s -> s.getStepOrder()).toList());
+        org.mockito.ArgumentCaptor<List<vn.edu.ptit.web_grading_system.course_service.entity.TestStep>> saved =
+                org.mockito.ArgumentCaptor.captor();
+        Mockito.verify(stepRepo).saveAll(saved.capture());
+        assertEquals(List.of(created.get(0).getId(), created.get(0).getId(), created.get(1).getId()),
+                saved.getValue().stream().map(s -> s.getPlanId()).toList());
+    }
+
+    @Test
+    void createQuestions_oneBadQuestion_savesNothingAndNamesIt() {
+        stubOwnedAssignment();
+        Mockito.when(planRepo.findAllByAssignmentIdOrderBySequenceOrderAsc(ASSIGNMENT_ID)).thenReturn(List.of(plan(1)));
+
+        for (var bad : List.of(
+                question("Q bad", 1, "/taken", 1),          // order used by an existing question
+                question("Q bad", 2, "/repeated", 1),       // order used by the first question below
+                question("Q bad", 3, "/steps", 1, 1),       // repeated step order
+                question("Q bad", 3, "", 1))) {             // invalid step config
+            BadRequestException e = assertThrows(BadRequestException.class,
+                    () -> createAll(question("Q ok", 2, "/ok", 1), bad));
+            assertTrue(e.getMessage().contains("Q bad"), e.getMessage());
+        }
+        Mockito.verify(planRepo, Mockito.never()).saveAll(Mockito.any());
+        Mockito.verify(stepRepo, Mockito.never()).saveAll(Mockito.any());
+    }
+
+    @Test
+    void createQuestions_ofAnotherOwner_isInvisible404() {
+        Mockito.when(assignmentRepo.findByIdAndOwnerId(ASSIGNMENT_ID, OWNER)).thenReturn(Optional.empty());
+        assertThrows(ResourceNotFoundException.class, () -> createAll(question("Q1", 1, "/a", 1)));
+    }
+
     @Test
     void internalPlanWeights_groupsByAssignment_keepsEmpty_omitsUnknown() {
         UUID withPlans = UUID.randomUUID();

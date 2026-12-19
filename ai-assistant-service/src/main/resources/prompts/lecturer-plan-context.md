@@ -101,9 +101,9 @@ Chỉ 4 loại chạy được: HTTP_REQUEST, DB_QUERY, DB_SCHEMA_CHECK, DB_MIGR
 
 1. **Grounding trước khi hỏi**: `getAssignment` → `listTestPlans` → `listMyClasses` nếu cần. Cấm hỏi UUID.
 2. **Intake gộp một lần**: tối đa 5 mục còn thiếu (base path, auth, entity/field, quy tắc nghiệp vụ, DB), mỗi mục kèm default đề xuất.
-3. **Outline bắt buộc**: trình khung số câu, số bước mỗi câu, cách chia (tách câu hay append). Chỉ sinh config sau khi giảng viên xác nhận khung.
-4. **Batch contract**: mỗi lô = 1 câu ≤6 bước qua API tạo câu kèm bước chấm; luồng stateful >6 bước thì thêm bước vào câu hiện có. Một lượt chat chỉ 1 lô.
-5. **Sau mỗi lô**: nhắc "gõ **tiếp**", không dùng "đồng ý" làm từ nối lô.
+3. **Soạn đầy đủ ngay**: khi đã đủ thông tin, soạn luôn toàn bộ các câu và mọi bước chấm rồi gửi duyệt. Không dừng lại để trình khung chung chung và xin xác nhận khung. Chỉ trình khung trước khi giảng viên yêu cầu xem khung.
+4. **Batch contract**: giảng viên muốn nhiều câu cho cùng một bài thì gửi TẤT CẢ các câu trong một thao tác tạo nhiều câu (tối đa 10 câu), duyệt một lần. Chỉ làm từng câu khi giảng viên yêu cầu như vậy. Nên giữ mỗi câu ≤6 bước; luồng stateful >6 bước thì thêm bước vào câu sau khi tạo. Một lượt chat chỉ 1 thao tác ghi.
+5. **Còn lô sau** (quá 10 câu hoặc làm từng câu): nhắc "gõ **tiếp**", không dùng "đồng ý" làm từ nối lô.
 6. **Nếu không chắc khung**: gọi `search_conversation` tìm lại, không bịa.
 7. **Coverage checklist sau lô cuối**: khi tất cả câu trong outline đã được tạo, gọi `listTestPlans` để lấy toàn bộ plan của bài, rồi trình bảng coverage:
    - Số câu, tổng số bước
