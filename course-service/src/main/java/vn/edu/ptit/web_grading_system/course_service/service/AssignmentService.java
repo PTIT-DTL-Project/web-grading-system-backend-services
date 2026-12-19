@@ -114,8 +114,11 @@ public class AssignmentService {
                                              String topic, Boolean published, String search, Pageable pageable) {
         String q = StringUtils.hasText(search) ? search.trim() : null;
         String t = StringUtils.hasText(topic) ? topic.trim() : null;
-        return assignmentRepository.findMine(ownerId, classId, purpose, t, published, q, pageable)
+        Page<AssignmentResponse> page = assignmentRepository
+                .findMine(ownerId, classId, purpose, t, published, q, pageable)
                 .map(assignmentMapper::toResponse);
+        AssignmentClassNames.fill(courseClassRepository, page.getContent());
+        return page;
     }
 
     public List<String> listTopics(UUID ownerId, AssignmentPurpose purpose) {
@@ -123,7 +126,9 @@ public class AssignmentService {
     }
 
     public AssignmentResponse getById(UUID id, UUID ownerId) {
-        return assignmentMapper.toResponse(requireOwnedAssignment(id, ownerId));
+        AssignmentResponse response = assignmentMapper.toResponse(requireOwnedAssignment(id, ownerId));
+        AssignmentClassNames.fill(courseClassRepository, java.util.Arrays.asList(response));
+        return response;
     }
 
     @Transactional

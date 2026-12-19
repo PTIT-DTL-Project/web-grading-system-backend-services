@@ -16,6 +16,9 @@ public class AssignmentResponse {
     private UUID id;
     private UUID ownerId;
     private UUID classId;
+    /** Filled on list/detail reads so clients can name the class; null for practice assignments. */
+    private String className;
+    private String classSemester;
     private String title;
     private String description;
     private String purpose;
