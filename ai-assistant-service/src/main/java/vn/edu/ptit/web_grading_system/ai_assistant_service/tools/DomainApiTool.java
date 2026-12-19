@@ -14,6 +14,8 @@ import java.util.*;
 
 /** A narrowly configured, caller-scoped wrapper around one public domain API. */
 public class DomainApiTool implements AgentTool {
+    private static final int MAX_QUESTIONS = 10;
+
     private final String name, description, role, method, path;
     private final String[] pathKeys, queryKeys;
     private final boolean bodyRequired;
@@ -229,6 +231,8 @@ public class DomainApiTool implements AgentTool {
                 ToolResult invalid = validateStepConfig(steps.get(i), "payload.steps[" + i + "]");
                 if (invalid != null) return invalid;
             }
+        } else if (name.equals("createTestQuestions")) {
+            return validateQuestions(args.path("payload").path("questions"));
         } else if (name.equals("createTestStep")) {
             ToolResult invalid = validateStepConfig(args.path("payload"), "payload");
             if (invalid != null) return invalid;
@@ -244,6 +248,53 @@ public class DomainApiTool implements AgentTool {
         if (name.equals("createTestQuestion") || name.equals("createTestStep") || name.equals("createTestSteps") || name.equals("updateTestStep"))
             return validateStepPayloads(args);
         return null;
+    }
+
+    /** Checks the whole batch before it is shown for approval, so the lecturer approves something that can be saved. */
+    private ToolResult validateQuestions(JsonNode questions) {
+        if (!questions.isArray() || questions.isEmpty() || questions.size() > MAX_QUESTIONS)
+            return invalidStep("payload.questions", "cần mảng 1–" + MAX_QUESTIONS + " câu");
+        Set<Integer> orders = new HashSet<>();
+        for (int i = 0; i < questions.size(); i++) {
+            String location = "payload.questions[" + i + "]";
+            JsonNode plan = questions.get(i).path("plan");
+            JsonNode steps = questions.get(i).path("steps");
+            if (!plan.isObject() || plan.path("name").asText().isBlank() || !plan.path("sequenceOrder").isInt())
+                return invalidStep(location + ".plan", "cần name và sequenceOrder");
+            if (!orders.add(plan.path("sequenceOrder").intValue()))
+                return invalidStep(location + ".plan", "sequenceOrder bị trùng với câu khác");
+            if (!steps.isArray() || steps.isEmpty()) return invalidStep(location + ".steps", "cần mảng bước không rỗng");
+            Set<Integer> stepOrders = new HashSet<>();
+            for (int j = 0; j < steps.size(); j++) {
+                String stepLocation = location + ".steps[" + j + "]";
+                ToolResult invalid = validateStepConfig(steps.get(j), stepLocation);
+                if (invalid != null) return invalid;
+                if (!stepOrders.add(steps.get(j).path("stepOrder").intValue()))
+                    return invalidStep(stepLocation, "stepOrder bị trùng trong cùng một câu");
+            }
+        }
+        try {
+            for (int i = 0; i < questions.size(); i++) {
+                String raw = client.post().uri("/api/v1/internal/test-plans/validate")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body(mapper.writeValueAsString(questions.get(i)))
+                        .retrieve().body(String.class);
+                if (raw == null || raw.isBlank()) continue;
+                JsonNode result = mapper.readTree(raw);
+                if (!result.path("valid").asBoolean(false)) {
+                    ToolResult error = validationError(result);
+                    return ToolResult.error(error.getCode(), "payload.questions[" + i + "]: " + error.getMessage(), false);
+                }
+            }
+            return null;
+        } catch (org.springframework.web.client.HttpClientErrorException e) {
+            return ToolResult.error("VALIDATION_REJECTED",
+                    "course-service từ chối yêu cầu validate (" + e.getStatusCode() + ")", false);
+        } catch (org.springframework.web.client.ResourceAccessException e) {
+            return null; // The local checks above already passed; the write validates again.
+        } catch (Exception e) {
+            return ToolResult.error("VALIDATION_ERROR", "Không thể validate config: " + e.getMessage(), false);
+        }
     }
 
     /**
@@ -540,58 +591,29 @@ public class DomainApiTool implements AgentTool {
             sb.append("Mình đã chuẩn bị tạo câu kiểm tra **").append(planName).append("**");
             if (seq != null) sb.append(" (sequenceOrder=").append(seq).append(")");
             sb.append(", weight=").append(weight).append(", ").append(steps.size()).append(" bước.\n\n");
-            sb.append("| # | Bước | Loại | Kiểm tra chính |\n");
-            sb.append("|---|------|------|----------------|\n");
-            if (steps.isArray()) {
-                int i = 0;
-                for (JsonNode step : steps) {
-                    i++;
-                    String stepName = step.path("name").asText("bước " + i);
-                    String stepType = step.path("stepType").asText("");
-                    JsonNode config = step.path("config");
-                    String typeDesc;
-                    String checkDesc;
-                    if ("HTTP_REQUEST".equals(stepType)) {
-                        String method = config.path("method").asText("");
-                        String path = config.path("path").asText("");
-                        typeDesc = method.isBlank() ? "HTTP" : method + " " + path;
-                        checkDesc = checkSummary(config);
-                    } else {
-                        typeDesc = stepType.isBlank() ? "DB" : stepType;
-                        checkDesc = dbCheckSummary(stepType, config);
-                    }
-                    sb.append("| ").append(i).append(" | ").append(escape(stepName))
-                            .append(" | ").append(typeDesc).append(" | ").append(checkDesc).append(" |\n");
-                }
-            }
+            appendStepTable(sb, steps);
             sb.append("\nSau khi tạo, gõ **tiếp** để làm câu kế tiếp.");
+        } else if (name.equals("createTestQuestions")) {
+            JsonNode questions = payload.path("questions");
+            sb.append("Mình đã soạn đầy đủ **").append(questions.size()).append(" câu kiểm tra**:\n");
+            for (JsonNode question : questions) {
+                JsonNode plan = question.path("plan");
+                JsonNode steps = question.path("steps");
+                sb.append("\n### Câu ").append(plan.path("sequenceOrder").asInt()).append(": ")
+                        .append(plan.path("name").asText("câu kiểm tra"))
+                        .append("\nTrọng số ").append(plan.path("weight").asInt(1))
+                        .append(", ").append(steps.size()).append(" bước.\n");
+                String planDescription = plan.path("description").asText("");
+                if (!planDescription.isBlank()) sb.append("\n").append(planDescription).append("\n");
+                sb.append("\n");
+                appendStepTable(sb, steps);
+            }
+            sb.append("\nBạn có đồng ý tạo cả **").append(questions.size())
+                    .append(" câu** này không? Nếu muốn đổi câu nào, bạn cứ nói, mình sửa rồi gửi lại toàn bộ để bạn duyệt.");
         } else if (name.equals("createTestSteps")) {
             JsonNode steps = payload.has("steps") ? payload.path("steps") : payload;
             sb.append("Mình đã chuẩn bị tạo **").append(steps.size()).append(" bước chấm** cho câu kiểm tra:\n\n");
-            sb.append("| # | Bước | Loại | Kiểm tra chính |\n");
-            sb.append("|---|------|------|----------------|\n");
-            if (steps.isArray()) {
-                int i = 0;
-                for (JsonNode step : steps) {
-                    i++;
-                    String stepName = step.path("name").asText("bước " + i);
-                    String stepType = step.path("stepType").asText("");
-                    JsonNode config = step.path("config");
-                    String typeDesc;
-                    String checkDesc;
-                    if ("HTTP_REQUEST".equals(stepType)) {
-                        String method = config.path("method").asText("");
-                        String path = config.path("path").asText("");
-                        typeDesc = method.isBlank() ? "HTTP" : method + " " + path;
-                        checkDesc = checkSummary(config);
-                    } else {
-                        typeDesc = stepType.isBlank() ? "DB" : stepType;
-                        checkDesc = dbCheckSummary(stepType, config);
-                    }
-                    sb.append("| ").append(i).append(" | ").append(escape(stepName))
-                            .append(" | ").append(typeDesc).append(" | ").append(checkDesc).append(" |\n");
-                }
-            }
+            appendStepTable(sb, steps);
             sb.append("\nSau khi tạo xong các bước, gõ **tiếp** để làm câu kế tiếp.");
         } else if (name.equals("createTestStep")) {
             String stepName = payload.path("name").asText("bước");
@@ -612,6 +634,33 @@ public class DomainApiTool implements AgentTool {
             return null;
         }
         return sb.toString();
+    }
+
+    private void appendStepTable(StringBuilder sb, JsonNode steps) {
+        sb.append("| # | Bước | Loại | Kiểm tra chính |\n");
+        sb.append("|---|------|------|----------------|\n");
+        if (steps.isArray()) {
+            int i = 0;
+            for (JsonNode step : steps) {
+                i++;
+                String stepName = step.path("name").asText("bước " + i);
+                String stepType = step.path("stepType").asText("");
+                JsonNode config = step.path("config");
+                String typeDesc;
+                String checkDesc;
+                if ("HTTP_REQUEST".equals(stepType)) {
+                    String method = config.path("method").asText("");
+                    String path = config.path("path").asText("");
+                    typeDesc = method.isBlank() ? "HTTP" : method + " " + path;
+                    checkDesc = checkSummary(config);
+                } else {
+                    typeDesc = stepType.isBlank() ? "DB" : stepType;
+                    checkDesc = dbCheckSummary(stepType, config);
+                }
+                sb.append("| ").append(i).append(" | ").append(escape(stepName))
+                        .append(" | ").append(typeDesc).append(" | ").append(checkDesc).append(" |\n");
+            }
+        }
     }
 
     private String checkSummary(JsonNode config) {
@@ -684,6 +733,12 @@ public class DomainApiTool implements AgentTool {
             case "createTestQuestion" -> Map.of("type", "object", "properties", Map.of(
                     "plan", plan, "steps", Map.of("type", "array", "items", step, "minItems", 1)),
                     "required", List.of("plan", "steps"));
+            case "createTestQuestions" -> Map.of("type", "object", "properties", Map.of(
+                    "questions", Map.of("type", "array", "minItems", 1, "maxItems", MAX_QUESTIONS, "items",
+                            Map.of("type", "object", "properties", Map.of(
+                                    "plan", plan, "steps", Map.of("type", "array", "items", step, "minItems", 1)),
+                                    "required", List.of("plan", "steps")))),
+                    "required", List.of("questions"));
             case "createTestStep" -> step;
             case "createTestSteps" -> Map.of("type", "object", "properties", Map.of(
                     "steps", Map.of("type", "array", "items", step, "minItems", 1)),

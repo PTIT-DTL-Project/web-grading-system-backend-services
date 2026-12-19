@@ -9,6 +9,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 import vn.edu.ptit.web_grading_system.course_service.dto.request.CreatePlanRequest;
 import vn.edu.ptit.web_grading_system.course_service.dto.request.CreateQuestionRequest;
+import vn.edu.ptit.web_grading_system.course_service.dto.request.CreateQuestionsRequest;
 import vn.edu.ptit.web_grading_system.course_service.dto.request.CreateStepRequest;
 import vn.edu.ptit.web_grading_system.course_service.dto.request.UpdatePlanRequest;
 import vn.edu.ptit.web_grading_system.course_service.dto.request.UpdateStepRequest;
@@ -39,6 +40,18 @@ public class TestPlanController {
             @Valid @RequestBody CreateQuestionRequest request) {
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(testPlanService.createQuestion(assignmentId, UUID.fromString(ownerId), request));
+    }
+
+    /** All questions are saved in one transaction: one invalid question saves none of them. */
+    @PreAuthorize("hasRole('LECTURER')")
+    @PostMapping("/plans/batch-with-steps")
+    @ApiMessage("Questions created")
+    public ResponseEntity<List<PlanResponse>> createQuestions(
+            @PathVariable UUID assignmentId,
+            @RequestHeader(value = "X-User-Id", defaultValue = "anonymous") String ownerId,
+            @Valid @RequestBody CreateQuestionsRequest request) {
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(testPlanService.createQuestions(assignmentId, UUID.fromString(ownerId), request));
     }
 
     @PreAuthorize("hasRole('LECTURER')")

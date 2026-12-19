@@ -16,6 +16,7 @@ import vn.edu.ptit.web_grading_system.course_service.dto.internal.InternalStepDt
 import vn.edu.ptit.web_grading_system.course_service.dto.request.CreatePlanRequest;
 import vn.edu.ptit.web_grading_system.course_service.dto.request.CreateStepRequest;
 import vn.edu.ptit.web_grading_system.course_service.dto.request.CreateQuestionRequest;
+import vn.edu.ptit.web_grading_system.course_service.dto.request.CreateQuestionsRequest;
 import vn.edu.ptit.web_grading_system.course_service.dto.request.UpdatePlanRequest;
 import vn.edu.ptit.web_grading_system.course_service.dto.request.UpdateStepRequest;
 import vn.edu.ptit.web_grading_system.course_service.dto.response.PlanResponse;
@@ -31,9 +32,11 @@ import vn.edu.ptit.web_grading_system.course_service.repository.TestStepReposito
 
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 @Slf4j
@@ -77,6 +80,95 @@ public class TestPlanService {
                 .findFirst().orElseThrow();
     }
 
+    /**
+     * Creates several questions with their steps, all or nothing. Everything is checked before the
+     * first write and the rows are inserted in bulk: going through {@link #createStep} costs about
+     * four round trips per step, which at ~160 ms each would overrun the AI assistant's 10 s limit
+     * for a batch of four questions. Review: 2026-12-20.
+     */
+    @Transactional
+    public List<PlanResponse> createQuestions(UUID assignmentId, UUID ownerId, CreateQuestionsRequest request) {
+        requireOwnedAssignment(assignmentId, ownerId);
+        Set<Integer> usedOrders = new HashSet<>();
+        for (TestPlan existing : testPlanRepository.findAllByAssignmentIdOrderBySequenceOrderAsc(assignmentId)) {
+            usedOrders.add(existing.getSequenceOrder());
+        }
+        List<TestPlan> plans = new ArrayList<>();
+        List<List<TestStep>> stepsByPlan = new ArrayList<>();
+        for (CreateQuestionRequest question : request.getQuestions()) {
+            CreatePlanRequest plan = question.getPlan();
+            String name = plan.getName().trim();
+            if (!usedOrders.add(plan.getSequenceOrder())) {
+                throw new BadRequestException("Question '" + name + "': sequence_order "
+                        + plan.getSequenceOrder() + " is already used in this assignment");
+            }
+            Set<Integer> stepOrders = new HashSet<>();
+            List<TestStep> steps = new ArrayList<>();
+            for (CreateStepRequest step : question.getSteps()) {
+                if (!stepOrders.add(step.getStepOrder())) {
+                    throw new BadRequestException("Question '" + name + "': step_order "
+                            + step.getStepOrder() + " is used more than once");
+                }
+                try {
+                    steps.add(newStep(step));
+                } catch (BadRequestException e) {
+                    throw new BadRequestException("Question '" + name + "', step '"
+                            + step.getName().trim() + "': " + e.getMessage());
+                }
+            }
+            plans.add(newPlan(assignmentId, plan));
+            stepsByPlan.add(steps);
+        }
+
+        List<TestPlan> savedPlans = testPlanRepository.saveAll(plans);
+        for (int i = 0; i < savedPlans.size(); i++) {
+            UUID planId = savedPlans.get(i).getId();
+            stepsByPlan.get(i).forEach(step -> step.setPlanId(planId));
+        }
+        testStepRepository.saveAll(stepsByPlan.stream().flatMap(List::stream).toList());
+        log.info("Test plans created in one batch: count={}, assignment={}", savedPlans.size(), assignmentId);
+
+        List<PlanResponse> created = new ArrayList<>();
+        for (int i = 0; i < savedPlans.size(); i++) {
+            List<TestStep> ordered = stepsByPlan.get(i).stream()
+                    .sorted(java.util.Comparator.comparing(TestStep::getStepOrder)).toList();
+            created.add(toPlanResponse(savedPlans.get(i), ordered));
+        }
+        return created;
+    }
+
+    private TestPlan newPlan(UUID assignmentId, CreatePlanRequest request) {
+        return TestPlan.builder()
+                .assignmentId(assignmentId)
+                .name(request.getName().trim())
+                .description(request.getDescription())
+                .sequenceOrder(request.getSequenceOrder())
+                .weight(request.getWeight() != null ? request.getWeight() : 1)
+                .build();
+    }
+
+    /** Validates the step config; the caller sets the plan id. */
+    private TestStep newStep(CreateStepRequest request) {
+        String configJson;
+        try {
+            configJson = StepConfigValidator.validateAndSerialize(
+                    request.getStepType(), request.getConfig());
+        } catch (IllegalArgumentException e) {
+            throw new BadRequestException(e.getMessage());
+        }
+        return TestStep.builder()
+                .stepOrder(request.getStepOrder())
+                .name(request.getName().trim())
+                .description(request.getDescription())
+                .stepType(request.getStepType())
+                .config(configJson)
+                .expectedResult(serializeIfPresent(request.getExpectedResult()))
+                .weight(request.getWeight() != null ? request.getWeight() : 1)
+                .timeoutMs(request.getTimeoutMs())
+                .required(request.getRequired() != null ? request.getRequired() : true)
+                .build();
+    }
+
     @Transactional
     public PlanResponse createPlan(UUID assignmentId, UUID ownerId, CreatePlanRequest request) {
         requireOwnedAssignment(assignmentId, ownerId);
@@ -85,13 +177,7 @@ public class TestPlanService {
             throw new BadRequestException(
                     "A plan with sequence_order " + request.getSequenceOrder() + " already exists in this assignment");
         }
-        TestPlan plan = testPlanRepository.save(TestPlan.builder()
-                .assignmentId(assignmentId)
-                .name(name)
-                .description(request.getDescription())
-                .sequenceOrder(request.getSequenceOrder())
-                .weight(request.getWeight() != null ? request.getWeight() : 1)
-                .build());
+        TestPlan plan = testPlanRepository.save(newPlan(assignmentId, request));
         log.info("Test plan created: id={}, name={}, assignment={}", plan.getId(), name, assignmentId);
         return toPlanResponse(plan, List.of());
     }
@@ -154,33 +240,15 @@ public class TestPlanService {
     public StepResponse createStep(UUID assignmentId, UUID ownerId, UUID planId, CreateStepRequest request) {
         requireOwnedAssignment(assignmentId, ownerId);
         TestPlan plan = requirePlan(planId, assignmentId);
-
-        String configJson;
-        try {
-            configJson = StepConfigValidator.validateAndSerialize(
-                    request.getStepType(), request.getConfig());
-        } catch (IllegalArgumentException e) {
-            throw new BadRequestException(e.getMessage());
-        }
-        String expectedJson = serializeIfPresent(request.getExpectedResult());
+        TestStep draft = newStep(request);
+        draft.setPlanId(planId);
 
         Integer order = request.getStepOrder();
         if (testStepRepository.existsByPlanIdAndStepOrder(planId, order)) {
             throw new BadRequestException(
                     "step_order " + order + " already exists in plan '" + plan.getName() + "'");
         }
-        TestStep step = testStepRepository.save(TestStep.builder()
-                .planId(planId)
-                .stepOrder(order)
-                .name(request.getName().trim())
-                .description(request.getDescription())
-                .stepType(request.getStepType())
-                .config(configJson)
-                .expectedResult(expectedJson)
-                .weight(request.getWeight() != null ? request.getWeight() : 1)
-                .timeoutMs(request.getTimeoutMs())
-                .required(request.getRequired() != null ? request.getRequired() : true)
-                .build());
+        TestStep step = testStepRepository.save(draft);
         log.info("Test step created: id={}, type={}, order={}, plan={}",
                 step.getId(), step.getStepType(), order, planId);
         return toStepResponse(step);

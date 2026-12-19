@@ -131,7 +131,8 @@ public class LlmClient {
                             + "Choose one write tool for one requested action; do not list alternative tools for the same action. "
                             + "Include multiple write entries only when the user requests multiple write actions. "
                             + "Tool descriptions may be Vietnamese. Put write tools in the user's requested execution order; "
-                            + "repeat a write tool name when the user requests that operation more than once. "
+                            + "repeat a write tool name when the user requests that operation more than once, except that "
+                            + "several test questions for one assignment are a single createTestQuestions entry. "
                             + "Return only a JSON array of exact tool names; "
                             + "return [] when no tool is needed. Do not invent names or execute tools."),
                     new UserMessage("Recent request:\n" + userRequest + "\nAvailable tools (name | short description | parameters):\n" + catalog)));
@@ -206,10 +207,16 @@ public class LlmClient {
     /**
      * What the user wants created, read from the newest message together with the recent conversation.
      * {@code task} restates the request standalone (so "tạo tiếp đi" carries the earlier task);
-     * {@code acceptsSuggestion} is true when the user accepts a template the assistant just proposed.
+     * {@code acceptsSuggestion} is true when the user accepts a template the assistant just proposed;
+     * {@code severalQuestions} is true when two or more test plans with steps go into one assignment,
+     * which are then prepared and approved together instead of one by one.
      */
-    public record CreationIntent(CreationTarget target, String task, boolean acceptsSuggestion) {
+    public record CreationIntent(CreationTarget target, String task, boolean acceptsSuggestion,
+                                 boolean severalQuestions) {
         public static final CreationIntent NONE = new CreationIntent(CreationTarget.NONE, "", false);
+        public CreationIntent(CreationTarget target, String task, boolean acceptsSuggestion) {
+            this(target, task, acceptsSuggestion, false);
+        }
     }
 
     public CreationIntent classifyCreationIntent(String latestMessage, String recentConversation) {
@@ -225,14 +232,18 @@ public class LlmClient {
                             + "target is exactly one of:\n"
                             + "- ASSIGNMENT: create a new assignment.\n"
                             + "- PLAN: create one or more test plans without any grading steps.\n"
-                            + "- PLAN_WITH_STEPS: create one or more test plans together with their grading steps.\n"
+                            + "- PLAN_WITH_STEPS: create one or more test plans together with their grading steps; "
+                            + "also use this when several test plans are requested and steps are not mentioned.\n"
                             + "- STEP: add grading steps to a test plan that ALREADY exists.\n"
                             + "- NONE: anything else (questions, reading or listing data, updates, deletes, cancelling).\n"
                             + "task: the current request restated as one standalone sentence in the user's language, "
                             + "naming the objects from the conversation; empty when target is NONE.\n"
                             + "acceptsSuggestion: true only when the newest message accepts or asks to use a template or "
                             + "proposal the assistant gave in its previous message.\n"
-                            + "Reply with only a JSON object: {\"target\":\"...\",\"task\":\"...\",\"acceptsSuggestion\":false}"),
+                            + "severalQuestions: true when the current request still needs two or more NEW test plans with "
+                            + "grading steps in the SAME assignment (also when that assignment is created in the same request); "
+                            + "false for one test plan, for test plans in different assignments, or when the user asks to go one by one.\n"
+                            + "Reply with only a JSON object: {\"target\":\"...\",\"task\":\"...\",\"acceptsSuggestion\":false,\"severalQuestions\":false}"),
                     new UserMessage("Recent conversation:\n" + recent.substring(0, Math.min(recent.length(), 4000))
                             + "\nNewest user message:\n" + latestMessage.substring(0, Math.min(latestMessage.length(), 1000)))));
             AgentTrace.recordCurrent("model.request.creationIntent", Map.of("prompt", prompt.getContents()));
@@ -260,7 +271,7 @@ public class LlmClient {
             if (target == CreationTarget.NONE) return CreationIntent.NONE;
             String task = json.has("task") && !json.get("task").isJsonNull() ? json.get("task").getAsString().strip() : "";
             boolean accepts = json.has("acceptsSuggestion") && json.get("acceptsSuggestion").getAsBoolean();
-            return new CreationIntent(target, task, accepts);
+            return new CreationIntent(target, task, accepts, flag(json, "severalQuestions"));
         } catch (RuntimeException error) {
             return CreationIntent.NONE;
         }

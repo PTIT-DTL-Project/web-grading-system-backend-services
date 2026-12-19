@@ -112,6 +112,29 @@ class TestPlanControllerAuthorizationTest {
                 .andExpect(status().isForbidden());
     }
 
+    private static final String ONE_QUESTION = "{\"plan\":{\"name\":\"Q1\",\"sequenceOrder\":0},\"steps\":[{\"name\":\"check\",\"stepOrder\":0,\"stepType\":\"HTTP_REQUEST\",\"config\":{\"method\":\"GET\",\"path\":\"/\"}}]}";
+
+    private MockHttpServletRequestBuilder createQuestions(String questions) {
+        return post("/api/v1/assignments/{id}/plans/batch-with-steps", ASSIGNMENT_ID)
+                .contentType("application/json").content("{\"questions\":[" + questions + "]}");
+    }
+
+    @Test
+    void onlyLecturerMayCreateSeveralQuestions() throws Exception {
+        mockMvc.perform(asCaller(createQuestions(ONE_QUESTION), "STUDENT")).andExpect(status().isForbidden());
+        mockMvc.perform(asCaller(createQuestions(ONE_QUESTION), "LECTURER")).andExpect(status().isCreated());
+    }
+
+    @Test
+    void severalQuestionsMustBeOneToTenCompleteQuestions() throws Exception {
+        mockMvc.perform(asCaller(createQuestions(""), "LECTURER")).andExpect(status().isBadRequest());
+        mockMvc.perform(asCaller(createQuestions("null"), "LECTURER")).andExpect(status().isBadRequest());
+        mockMvc.perform(asCaller(createQuestions("{\"plan\":{\"name\":\"Q1\",\"sequenceOrder\":0},\"steps\":[]}"), "LECTURER"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(asCaller(createQuestions(String.join(",", java.util.Collections.nCopies(11, ONE_QUESTION))), "LECTURER"))
+                .andExpect(status().isBadRequest());
+    }
+
     @Test
     void studentMayNotDeleteATestPlan() throws Exception {
         mockMvc.perform(asCaller(

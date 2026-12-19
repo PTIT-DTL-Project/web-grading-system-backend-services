@@ -884,6 +884,85 @@ class AgentRuntimeTest {
     }
 
     @Test
+    void severalQuestionsUseOneBatchWriterInsteadOfOneApprovalPerQuestion() {
+        var mapper = new JacksonConfig().objectMapper();
+        ToolRegistry registry = new ToolRegistry(List.of(
+                lecturerTool("createAssignment", EffectType.DOMAIN_WRITE, Set.of(), Set.of()),
+                lecturerTool("createTestQuestion", EffectType.DOMAIN_WRITE, Set.of(), Set.of()),
+                lecturerTool("createTestQuestions", EffectType.DOMAIN_WRITE, Set.of(), Set.of())), mapper);
+        ContextPreflight preflight = mock(ContextPreflight.class);
+        when(preflight.prepare(any(), any(), anySet(), anyString(), anyList(), anyList()))
+                .thenReturn(new ContextPreflight.PreparedContext(List.of(new UserMessage("Tạo 4 câu kiểm tra")),
+                        "", 10, 10, 30));
+        AgentProperties props = new AgentProperties();
+        props.getLimits().setMaxModelSteps(1);
+        AgentContext context = new AgentContext(UUID.randomUUID(), "", Set.of("ROLE_LECTURER"),
+                UUID.randomUUID(), UUID.randomUUID(), "");
+
+        for (boolean several : List.of(true, false)) {
+            WriteApprovalService approvals = mock(WriteApprovalService.class);
+            LlmClient llm = mock(LlmClient.class);
+            when(llm.classifyCreationIntent(any(), any())).thenReturn(new LlmClient.CreationIntent(
+                    LlmClient.CreationTarget.PLAN_WITH_STEPS, "", false, several));
+            when(llm.chooseRelevantTools(anyString(), anyList())).thenReturn(several
+                    ? java.util.Collections.nCopies(4, "createTestQuestion") : List.of("createTestQuestion"));
+            AtomicInteger turns = new AtomicInteger();
+            when(llm.streamAgentTurn(anyString(), anyList(), anyList())).thenAnswer(call -> {
+                turns.incrementAndGet();
+                Set<String> names = ((List<ToolCallback>) call.getArgument(2)).stream()
+                        .map(cb -> cb.getToolDefinition().name()).collect(java.util.stream.Collectors.toSet());
+                assertEquals(several, names.contains("createTestQuestions"));
+                assertEquals(!several, names.contains("createTestQuestion"));
+                return Flux.just("Đang soạn.");
+            });
+            new AgentRuntime(registry, new ToolSelector(registry), preflight, mock(ToolResultStore.class),
+                    mock(ConversationRepository.class), mock(MessageRepository.class), mapper, props, approvals)
+                    .execute(context, "system", "Tạo 4 câu kiểm tra", llm, delta -> {}, (tool, result) -> {});
+            assertTrue(turns.get() > 0);
+            verify(approvals, never()).startWritePlan(any(), any(), anyList());
+        }
+
+        // A new assignment plus its four questions is two approvals, not five.
+        WriteApprovalService approvals = mock(WriteApprovalService.class);
+        LlmClient llm = mock(LlmClient.class);
+        when(llm.classifyCreationIntent(any(), any())).thenReturn(new LlmClient.CreationIntent(
+                LlmClient.CreationTarget.ASSIGNMENT, "", false, true));
+        when(llm.chooseRelevantTools(anyString(), anyList())).thenReturn(List.of("createAssignment",
+                "createTestQuestion", "createTestQuestion", "createTestQuestion", "createTestQuestion"));
+        when(llm.streamAgentTurn(anyString(), anyList(), anyList())).thenReturn(Flux.just("Đang soạn."));
+        new AgentRuntime(registry, new ToolSelector(registry), preflight, mock(ToolResultStore.class),
+                mock(ConversationRepository.class), mock(MessageRepository.class), mapper, props, approvals)
+                .execute(context, "system", "Tạo bài tập và 4 câu", llm, delta -> {}, (tool, result) -> {});
+        verify(approvals).startWritePlan(eq(context), anyString(), eq(List.of("createAssignment", "createTestQuestions")));
+    }
+
+    @Test
+    void confirmedQuestionBatchEndsTheRunInsteadOfProposingTheOutlineAgain() {
+        var mapper = new JacksonConfig().objectMapper();
+        ToolRegistry registry = new ToolRegistry(List.of(), mapper);
+        WriteApprovalService approvals = mock(WriteApprovalService.class);
+        UUID actionId = UUID.randomUUID();
+        when(approvals.pendingForChat(any())).thenReturn(java.util.Optional.of(new WriteApprovalService.ChatPendingAction(
+                actionId, "createTestQuestions", "Tạo nhiều câu", mapper.createObjectNode())));
+        when(approvals.confirmFromChat(eq(actionId), any())).thenReturn(java.util.Map.of(
+                "status", "COMPLETED", "result", ToolResult.ok(List.of())));
+        LlmClient llm = mock(LlmClient.class);
+        when(llm.classifyPendingActionReply(anyString(), anyString())).thenReturn(LlmClient.ApprovalDecision.CONFIRM);
+        when(llm.generateConfirmedActionReply(any(), any(), any(), any())).thenReturn("Đã tạo 4 câu.");
+        AgentContext context = new AgentContext(UUID.randomUUID(), "", Set.of("ROLE_LECTURER"),
+                UUID.randomUUID(), UUID.randomUUID(), "");
+
+        String reply = new AgentRuntime(registry, new ToolSelector(registry), mock(ContextPreflight.class),
+                mock(ToolResultStore.class), mock(ConversationRepository.class), mock(MessageRepository.class),
+                mapper, new AgentProperties(), approvals)
+                .execute(context, "system", "đồng ý", llm, delta -> {}, (tool, result) -> {});
+
+        assertEquals("Đã tạo 4 câu.", reply);
+        verify(llm, never()).findPlanFollowUp(any(), anyList());
+        verify(llm, never()).streamAgentTurn(anyString(), anyList(), anyList());
+    }
+
+    @Test
     void writerFoundBySearchToolsStaysCallableWhenItDiffersFromCreationIntent() {
         var mapper = new JacksonConfig().objectMapper();
         ToolRegistry registry = new ToolRegistry(List.of(
