@@ -206,8 +206,9 @@ public class AgentOrchestrator {
                     String latestUserText = messageRepository.findFirstByRunIdAndRoleOrderBySequenceNoAsc(runId, "user")
                             .map(Message::getContent).orElse("");
                     try {
+                        // No isCancelled() here: it is a database query, and one per provider chunk made a
+                        // 947-character answer take 4 minutes. AgentRuntime polls for cancellation itself.
                         java.util.function.Consumer<String> onDelta = delta -> {
-                                    if (isCancelled(runId)) return;
                                     responseBuffer.append(delta);
                                     publish(runId, "assistant.delta", null, "answer", Map.of("text", delta));
                                 };
@@ -250,7 +251,6 @@ public class AgentOrchestrator {
                     if (stream != null) {
                         try {
                             stream.doOnNext(delta -> {
-                                if (isCancelled(runId)) return;
                                 responseBuffer.append(delta);
                                 publish(runId, "assistant.delta", null, "answer", Map.of("text", delta));
                             }).takeUntilOther(Flux.interval(java.time.Duration.ofMillis(200))
