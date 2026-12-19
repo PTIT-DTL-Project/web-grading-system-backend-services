@@ -419,6 +419,47 @@ public class AgentOrchestratorTest {
     }
 
     @Test
+    void streamedChunksDoNotQueryTheDatabaseOneByOne() {
+        UUID runId = UUID.randomUUID(), convId = UUID.randomUUID();
+        Run run = Run.builder().id(runId).conversationId(convId).callerRoles("ROLE_LECTURER")
+                .status(RunStatus.QUEUED).build();
+        Conversation conv = Conversation.builder().id(convId).ownerId(UUID.randomUUID()).build();
+        AgentRuntime runtime = mock(AgentRuntime.class);
+        RunTimelineService timeline = mock(RunTimelineService.class);
+        orchestrator = new AgentOrchestrator(runRepository, conversationRepository, messageRepository,
+                taskRepository, runEventRepository, guardChecker, contextBuilder, sseBroadcaster,
+                llmClient, mock(ToolRegistry.class), null, null, runtime);
+        org.springframework.test.util.ReflectionTestUtils.setField(orchestrator, "timeline", timeline);
+        java.util.concurrent.atomic.AtomicInteger lookups = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger lookupsWhileStreaming = new java.util.concurrent.atomic.AtomicInteger();
+        when(runRepository.findById(runId)).thenAnswer(call -> {
+            lookups.incrementAndGet();
+            return Optional.of(run);
+        });
+        when(runRepository.save(any())).thenAnswer(call -> call.getArgument(0));
+        when(conversationRepository.findById(convId)).thenReturn(Optional.of(conv));
+        when(guardChecker.canContinue(any(), eq(0))).thenReturn(true);
+        when(contextBuilder.buildSystemPrompt(any(), any())).thenReturn("system");
+        when(messageRepository.findFirstByRunIdAndRoleOrderBySequenceNoAsc(runId, "user"))
+                .thenReturn(Optional.of(Message.builder().content("hỏi").build()));
+        when(runtime.execute(any(), eq("system"), eq("hỏi"), eq(llmClient), any(), any(), any(), any()))
+                .thenAnswer(call -> {
+                    java.util.function.Consumer<String> answer = call.getArgument(4);
+                    int before = lookups.get();
+                    for (int i = 0; i < 300; i++) answer.accept("abc");
+                    lookupsWhileStreaming.set(lookups.get() - before);
+                    return "abc".repeat(300);
+                });
+
+        orchestrator.executeRun(runId);
+
+        assertEquals(0, lookupsWhileStreaming.get());
+        org.mockito.ArgumentCaptor<Message> saved = org.mockito.ArgumentCaptor.forClass(Message.class);
+        verify(messageRepository).save(saved.capture());
+        assertEquals("abc".repeat(300), saved.getValue().getContent());
+    }
+
+    @Test
     void consecutiveDeltasAreCoalescedBeforeTheNextEvent() {
         RunTimelineService timeline = runWithReasoningEvents(true);
         org.mockito.InOrder order = org.mockito.Mockito.inOrder(timeline);

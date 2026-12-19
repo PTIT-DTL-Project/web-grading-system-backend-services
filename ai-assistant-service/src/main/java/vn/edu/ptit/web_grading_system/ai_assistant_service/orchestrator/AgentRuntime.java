@@ -755,6 +755,7 @@ public class AgentRuntime {
             if (!requestedIds.isEmpty()) {
                 completion = clarificationWithoutIdentifiers(completion);
             }
+            checkCancelled(isCancelled);
             if (!completion.isEmpty()) onFinalDelta.accept(completion);
             return completion;
         }
@@ -835,6 +836,8 @@ public class AgentRuntime {
                 completion = unpreparedApprovalReply(completion, selected);
             }
         }
+        // The review above takes a model call; a run stopped meanwhile must not receive the tail.
+        checkCancelled(isCancelled);
         if (streamFinalAnswer) {
             if (completion.equals(pendingStream.toString())) {
                 String tail = completion.substring(streamedResponse.length());
