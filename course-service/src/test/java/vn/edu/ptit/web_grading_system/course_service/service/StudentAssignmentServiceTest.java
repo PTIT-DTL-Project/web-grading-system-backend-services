@@ -46,7 +46,8 @@ class StudentAssignmentServiceTest {
             planRepo, stepRepo,
             Mockito.mock(AssignmentMapper.class),
             new ObjectMapper(),
-            Mockito.mock(StudentIdentityService.class));
+            Mockito.mock(StudentIdentityService.class),
+            Mockito.mock(vn.edu.ptit.web_grading_system.course_service.repository.CourseClassRepository.class));
 
     private void stubVisible() {
         Mockito.when(classStudentRepo.findAllByStudentUserId(STUDENT))

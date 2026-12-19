@@ -48,7 +48,7 @@ public class CommonToolsTest {
         CourseServiceClient client = mock(CourseServiceClient.class);
         ListVisibleAssignmentsTool tool = new ListVisibleAssignmentsTool(client);
         AssignmentSummaryDto assignment = AssignmentSummaryDto.builder()
-                .id(UUID.randomUUID()).title("Bài tập 4").build();
+                .id(UUID.randomUUID()).title("Bài tập 4").className("Test").classSemester("2026.1").build();
         when(client.listLecturerAssignments(anyString(), eq("ROLE_LECTURER"), isNull(),
                 eq("Bài tập 4"), eq(0), eq(20), anyString()))
                 .thenReturn(new PageDto<>(List.of(assignment), 1, 1, 20, 0));
@@ -60,6 +60,10 @@ public class CommonToolsTest {
 
         assertTrue(result.isSuccess());
         assertEquals(1L, ((java.util.Map<?, ?>) result.getData()).get("totalElements"));
+        String seenByModel = new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules()
+                .valueToTree(result.getData()).toString();
+        assertTrue(seenByModel.contains("\"className\":\"Test\"")
+                && seenByModel.contains("\"classSemester\":\"2026.1\""), seenByModel);
         assertTrue(tool.getToolDefinition().inputSchema().contains("search"));
         verify(client).listLecturerAssignments(ctx.userId().toString(), "ROLE_LECTURER", null,
                 "Bài tập 4", 0, 20, "secret");

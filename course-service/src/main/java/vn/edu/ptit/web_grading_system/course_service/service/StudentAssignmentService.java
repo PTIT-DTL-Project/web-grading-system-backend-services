@@ -23,6 +23,7 @@ import vn.edu.ptit.web_grading_system.course_service.exception.ResourceNotFoundE
 import vn.edu.ptit.web_grading_system.course_service.mapper.AssignmentMapper;
 import vn.edu.ptit.web_grading_system.course_service.repository.AssignmentRepository;
 import vn.edu.ptit.web_grading_system.course_service.repository.ClassStudentRepository;
+import vn.edu.ptit.web_grading_system.course_service.repository.CourseClassRepository;
 import vn.edu.ptit.web_grading_system.course_service.repository.TestPlanRepository;
 import vn.edu.ptit.web_grading_system.course_service.repository.TestStepRepository;
 
@@ -47,6 +48,7 @@ public class StudentAssignmentService {
     private final AssignmentMapper assignmentMapper;
     private final ObjectMapper objectMapper;
     private final StudentIdentityService studentIdentityService;
+    private final CourseClassRepository courseClassRepository;
 
     private List<UUID> enrolledClassIds(UUID studentId) {
         return classStudentRepository.findAllByStudentUserId(studentId).stream()
@@ -74,9 +76,11 @@ public class StudentAssignmentService {
         if (classIds.isEmpty()) {
             return Page.empty(pageable);
         }
-        return assignmentRepository
+        Page<AssignmentResponse> page = assignmentRepository
                 .findPublishedForStudent(classIds, classId, t, search, pageable)
                 .map(assignmentMapper::toResponse);
+        AssignmentClassNames.fill(courseClassRepository, page.getContent());
+        return page;
     }
 
     public List<String> listTopics() {
@@ -87,7 +91,9 @@ public class StudentAssignmentService {
     public AssignmentResponse getAssignment(UUID studentId, String email, UUID assignmentId) {
         studentIdentityService.linkStudent(studentId, email);
         requireVisible(studentId, assignmentId);
-        return assignmentMapper.toResponse(assignmentRepository.getReferenceById(assignmentId));
+        AssignmentResponse response = assignmentMapper.toResponse(assignmentRepository.getReferenceById(assignmentId));
+        AssignmentClassNames.fill(courseClassRepository, java.util.Arrays.asList(response));
+        return response;
     }
 
     @Transactional(readOnly = true)

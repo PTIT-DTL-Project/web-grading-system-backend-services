@@ -17,6 +17,8 @@ import java.util.UUID;
 public class AssignmentSummaryDto {
     private UUID id;
     private UUID classId;
+    private String className;
+    private String classSemester;
     private String title;
     private String description;
     private Instant deadline;

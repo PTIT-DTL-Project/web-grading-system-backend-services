@@ -88,6 +88,16 @@ public class ContextBuilderTest {
     }
 
     @Test
+    void promptNamesClassesInsteadOfIdsAndKeepsQuestionsIndependent() {
+        String lecturer = new ContextBuilder().buildSystemPrompt("ROLE_LECTURER", null);
+        assertTrue(lecturer.contains("KHÔNG hiển thị UUID"));
+        assertTrue(lecturer.contains("className, classSemester"));
+        assertTrue(lecturer.contains("Mỗi câu phải tự chạy độc lập"));
+        assertTrue(lecturer.contains("${bookId}"));
+        assertTrue(new ContextBuilder().buildSystemPrompt("ROLE_STUDENT", null).contains("KHÔNG hiển thị UUID"));
+    }
+
+    @Test
     void handlesNullRegistryGracefully() {
         ContextBuilder builder = new ContextBuilder();
         assertEquals("", builder.formatToolCatalog(java.util.Set.of("ROLE_LECTURER")));

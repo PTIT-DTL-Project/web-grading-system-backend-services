@@ -97,6 +97,14 @@ Chỉ 4 loại chạy được: HTTP_REQUEST, DB_QUERY, DB_SCHEMA_CHECK, DB_MIGR
 - Cú pháp `${name}`, phân biệt hoa thường.
 - Biến sinh động: `${$UUID}`, `${$TIMESTAMP}`, `${$FAKER_NAME}`, `${$FAKER_EMAIL}`. Mỗi lần tham chiếu sinh giá trị mới.
 
+### Mỗi câu phải tự chạy độc lập
+
+- Sinh viên có thể nộp riêng một câu; khi đó hệ thống CHỈ chạy câu đó trên database mới. Câu nào dựa vào câu khác sẽ sai.
+- Mọi `${biến}` dùng trong một câu phải được `extract` ở bước trước **trong chính câu đó**. Không dùng biến (ví dụ `${bookId}`) lấy từ câu khác.
+- Câu cần dữ liệu có sẵn (xem danh sách, cập nhật, xóa...) phải có bước đầu tự tạo dữ liệu đó bằng POST và `extract` id. Cần đăng nhập thì có bước login riêng.
+- Khi nộp cả bài, các câu chạy nối tiếp trên cùng database: dùng dữ liệu khác nhau giữa các câu (ví dụ tên sách riêng cho từng câu), và kiểm tra DB theo id vừa tạo, không đếm theo tên dùng chung.
+- Trước khi gửi duyệt, rà lại từng câu theo các điểm trên.
+
 ### Quy trình bắt buộc khi sinh test plan
 
 1. **Grounding trước khi hỏi**: `getAssignment` → `listTestPlans` → `listMyClasses` nếu cần. Cấm hỏi UUID.

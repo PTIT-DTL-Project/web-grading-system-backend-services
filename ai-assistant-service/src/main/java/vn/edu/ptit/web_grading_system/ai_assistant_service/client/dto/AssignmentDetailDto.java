@@ -13,6 +13,8 @@ import java.util.UUID;
 @AllArgsConstructor
 public class AssignmentDetailDto {
     private UUID id;
+    private String className;
+    private String classSemester;
     private String title;
     private String description;
     private Integer executionTimeoutMs;
