@@ -406,6 +406,10 @@ public class AgentOrchestratorTest {
                         events.accept(new AgentRuntime.RuntimeEvent("reasoning.delta", 1, "r1", Map.of("text", "ab")));
                     }
                     events.accept(new AgentRuntime.RuntimeEvent("reasoning.completed", 1, "r1", Map.of("available", true)));
+                    events.accept(new AgentRuntime.RuntimeEvent("tool.started", 1, "t1", Map.of("name", "listMyClasses")));
+                    events.accept(new AgentRuntime.RuntimeEvent("tool.completed", 1, "t1", Map.of("result", "[]")));
+                    events.accept(new AgentRuntime.RuntimeEvent("tool.started", 1, "t2", Map.of("name", "getMyClass")));
+                    events.accept(new AgentRuntime.RuntimeEvent("tool.failed", 1, "t2", Map.of("error", "404")));
                     answer.accept("Xin ");
                     answer.accept("chào");
                     return "Xin chào";
@@ -431,9 +435,18 @@ public class AgentOrchestratorTest {
     }
 
     @Test
-    void reasoningEventsAreHiddenWhenStreamingReasoningIsOff() {
+    void toolEventsAreKeptWhenStreamingReasoningIsOn() {
+        RunTimelineService timeline = runWithReasoningEvents(true);
+        verify(timeline, org.mockito.Mockito.times(2)).append(any(), eq("tool.started"), any(), any(), any());
+        verify(timeline).append(any(), eq("tool.completed"), any(), eq("t1"), any());
+        verify(timeline).append(any(), eq("tool.failed"), any(), eq("t2"), any());
+    }
+
+    @Test
+    void reasoningAndToolEventsAreHiddenWhenStreamingReasoningIsOff() {
         RunTimelineService timeline = runWithReasoningEvents(false);
         verify(timeline, org.mockito.Mockito.never()).append(any(), org.mockito.ArgumentMatchers.startsWith("reasoning."), any(), any(), any());
+        verify(timeline, org.mockito.Mockito.never()).append(any(), org.mockito.ArgumentMatchers.startsWith("tool."), any(), any(), any());
         verify(timeline).append(any(), eq("assistant.delta"), any(), eq("answer"), any());
         verify(timeline).append(any(), eq("run.completed"), any(), any(), any());
     }

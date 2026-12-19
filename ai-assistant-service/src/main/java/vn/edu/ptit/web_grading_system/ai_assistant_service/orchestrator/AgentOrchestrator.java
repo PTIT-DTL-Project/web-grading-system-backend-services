@@ -51,9 +51,9 @@ public class AgentOrchestrator {
     private final AgentRuntime agentRuntime;
     @Autowired(required = false)
     private RunTimelineService timeline;
-    // Review: 2026-12-10 — AGENT_STREAM_REASONING=false hides model reasoning from users: no
-    // reasoning.* events are persisted or streamed, so the chat shows only its "AI đang xử lý"
-    // indicator (plus tool cards) until the answer starts. true keeps the live reasoning cards.
+    // Review: 2026-12-20 — AGENT_STREAM_REASONING=false hides the agent's internal work from users:
+    // no reasoning.* or tool.* events are persisted or streamed, so the chat shows only its
+    // "AI đang xử lý" indicator until the answer starts. true keeps the live reasoning and tool cards.
     @org.springframework.beans.factory.annotation.Value("${agent.timeline.stream-reasoning:true}")
     private boolean streamReasoning = true;
     private final com.fasterxml.jackson.databind.ObjectMapper timelineMapper = new com.fasterxml.jackson.databind.ObjectMapper();
@@ -446,7 +446,7 @@ public class AgentOrchestrator {
     }
 
     private void publish(UUID runId, String type, Integer modelTurn, String itemId, Object data) {
-        if (!streamReasoning && type != null && type.startsWith("reasoning.")) return;
+        if (!streamReasoning && RunTimelineService.isInternalStep(type)) return;
         if (timeline != null) {
             PendingDelta pending = pendingDeltas.computeIfAbsent(runId, ignored -> new PendingDelta());
             synchronized (pending) {

@@ -26,6 +26,9 @@ public class RunTimelineService {
     private final RunEventRepository repository;
     private final SseBroadcaster broadcaster;
     private final ObjectMapper mapper;
+    // Replay also honours the flag, so runs saved while it was on do not show their steps again.
+    @org.springframework.beans.factory.annotation.Value("${agent.timeline.stream-reasoning:true}")
+    private boolean streamReasoning = true;
 
     public RunTimelineService(JdbcTemplate jdbc, RunEventRepository repository,
                               SseBroadcaster broadcaster, ObjectMapper mapper) {
@@ -33,6 +36,11 @@ public class RunTimelineService {
         this.repository = repository;
         this.broadcaster = broadcaster;
         this.mapper = mapper;
+    }
+
+    /** Reasoning and tool calls: the events hidden from users when AGENT_STREAM_REASONING=false. */
+    static boolean isInternalStep(String type) {
+        return type != null && (type.startsWith("reasoning.") || type.startsWith("tool."));
     }
 
     @Transactional
@@ -60,6 +68,7 @@ public class RunTimelineService {
 
     public List<RunTimelineEvent> listAfter(UUID runId, int afterSequence) {
         return repository.findByRunIdAndSequenceGreaterThanOrderBySequenceAsc(runId, afterSequence).stream()
+                .filter(row -> streamReasoning || !isInternalStep(row.getType()))
                 .map(row -> {
                     try {
                         JsonNode json = mapper.readTree(row.getPayloadJson());
