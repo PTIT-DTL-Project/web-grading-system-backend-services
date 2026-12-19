@@ -375,6 +375,55 @@ public class ResultService {
     }
 
     /**
+     * Fills the weight cache for every uncached assignment with ONE course-service call.
+     * A class transcript used to make one ~1 s call per assignment, 12 in a row on stg, which
+     * overran the AI assistant's 10 s limit. Anything this call does not answer (it failed, or
+     * course-service is older and lacks the endpoint) stays uncached, so the per-assignment
+     * loop in {@link #coursePlanWeights} handles it exactly as before. Review: 2026-12-20.
+     */
+    private void prefetchPlanWeights(Set<UUID> assignmentIds, long now) {
+        List<UUID> missing = assignmentIds.stream()
+                .filter(id -> {
+                    CachedPlans cached = planWeightCache.get(id);
+                    return cached == null || now - cached.atMillis() >= PLAN_WEIGHT_TTL_MS;
+                })
+                .toList();
+        if (missing.size() < 2) {
+            return;
+        }
+        Span span = tracer == null ? null : tracer.nextSpan().name("client.course-service.planWeights").start();
+        try (Tracer.SpanInScope scope = span == null ? null : tracer.withSpan(span)) {
+            Map<UUID, List<CourseServicePlansClient.PlanWeight>> fetched = plansClient.planWeights(missing);
+            if (fetched == null) {
+                return;
+            }
+            for (UUID assignmentId : missing) {
+                List<CourseServicePlansClient.PlanWeight> plans = fetched.get(assignmentId);
+                if (plans == null) {
+                    continue;
+                }
+                Map<UUID, Integer> weights = new LinkedHashMap<>();
+                for (CourseServicePlansClient.PlanWeight p : plans) {
+                    if (p.id() != null) {
+                        weights.put(p.id(), p.weight() != null ? p.weight() : 1);
+                    }
+                }
+                planWeightCache.put(assignmentId, new CachedPlans(weights, now));
+            }
+        } catch (Exception e) {
+            if (span != null) {
+                span.error(e);
+            }
+            log.warn("Batch plan weights unavailable for {} assignments, asking one by one: {}",
+                    missing.size(), e.toString());
+        } finally {
+            if (span != null) {
+                span.end();
+            }
+        }
+    }
+
+    /**
      * Real plan weights from course-service, cached 5 minutes. Any failure
      * degrades to carried weights (never fails a score read because another
      * service is down) — failures are not cached so recovery is immediate.
@@ -382,6 +431,7 @@ public class ResultService {
     private Map<UUID, Map<UUID, Integer>> coursePlanWeights(Set<UUID> assignmentIds) {
         Map<UUID, Map<UUID, Integer>> out = new LinkedHashMap<>();
         long now = System.currentTimeMillis();
+        prefetchPlanWeights(assignmentIds, now);
         for (UUID assignmentId : assignmentIds) {
             CachedPlans cached = planWeightCache.get(assignmentId);
             if (cached != null && now - cached.atMillis() < PLAN_WEIGHT_TTL_MS) {

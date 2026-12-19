@@ -11,6 +11,7 @@ import vn.edu.ptit.web_grading_system.course_service.dto.internal.AssignmentExis
 import vn.edu.ptit.web_grading_system.course_service.dto.internal.AssignmentGradingConfigDto;
 import vn.edu.ptit.web_grading_system.course_service.dto.internal.AssignmentOwnerResponse;
 import vn.edu.ptit.web_grading_system.course_service.dto.internal.InternalPlanDto;
+import vn.edu.ptit.web_grading_system.course_service.dto.internal.InternalPlanWeightDto;
 import vn.edu.ptit.web_grading_system.course_service.dto.internal.InternalStepDto;
 import vn.edu.ptit.web_grading_system.course_service.dto.request.CreatePlanRequest;
 import vn.edu.ptit.web_grading_system.course_service.dto.request.CreateStepRequest;
@@ -30,7 +31,9 @@ import vn.edu.ptit.web_grading_system.course_service.repository.TestStepReposito
 
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 @Slf4j
@@ -306,6 +309,29 @@ public class TestPlanService {
                             .build();
                 })
                 .toList();
+    }
+
+    /**
+     * Plan weights of many assignments in two queries, for result-service's class
+     * transcript: one {@link #internalPlans} call per assignment took ~1 s each on stg and
+     * pushed the transcript past its callers' timeouts. An existing assignment without plans
+     * maps to an empty list; an unknown one is left out. Review: 2026-12-20.
+     */
+    public Map<UUID, List<InternalPlanWeightDto>> internalPlanWeights(List<UUID> assignmentIds) {
+        Map<UUID, List<InternalPlanWeightDto>> out = new LinkedHashMap<>();
+        if (assignmentIds == null || assignmentIds.isEmpty()) {
+            return out;
+        }
+        for (Assignment assignment : assignmentRepository.findAllById(assignmentIds)) {
+            out.put(assignment.getId(), new ArrayList<>());
+        }
+        if (out.isEmpty()) {
+            return out;
+        }
+        for (TestPlan plan : testPlanRepository.findAllByAssignmentIdIn(out.keySet())) {
+            out.get(plan.getAssignmentId()).add(new InternalPlanWeightDto(plan.getId(), plan.getWeight()));
+        }
+        return out;
     }
 
     public AssignmentExistsResponse internalExists(UUID assignmentId) {

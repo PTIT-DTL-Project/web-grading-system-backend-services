@@ -470,6 +470,71 @@ class ResultServiceTest {
                 f.service().weightedScoreByPlan(List.of(assignmentA, assignmentB), student));
     }
 
+    /** Two assignments, one plan of each left unsubmitted: 10×1/(1+3)=2.50 and 8×2/(2+2)=4.00, so 3.25. */
+    private record BatchCase(ScoringFixture f, UUID student, UUID a, UUID b,
+            Map<UUID, List<CourseServicePlansClient.PlanWeight>> weights) {
+        Map<UUID, BigDecimal> score() {
+            return f.service().weightedScoreByPlanBatch(List.of(a, b), List.of(student));
+        }
+    }
+
+    private BatchCase batchCase() {
+        ScoringFixture f = scoringFixture();
+        UUID student = UUID.randomUUID();
+        UUID a = UUID.randomUUID();
+        UUID b = UUID.randomUUID();
+        UUID a1 = UUID.randomUUID();
+        UUID b1 = UUID.randomUUID();
+        Mockito.when(f.repo().findByAssignmentIdInAndStudentIdIn(Mockito.any(), Mockito.any()))
+                .thenReturn(List.of(
+                        result(student, a, a1, "10.00", "10.00", 1),
+                        result(student, b, b1, "8.00", "10.00", 2)));
+        return new BatchCase(f, student, a, b, Map.of(
+                a, List.of(new CourseServicePlansClient.PlanWeight(a1, 1),
+                        new CourseServicePlansClient.PlanWeight(UUID.randomUUID(), 3)),
+                b, List.of(new CourseServicePlansClient.PlanWeight(b1, 2),
+                        new CourseServicePlansClient.PlanWeight(UUID.randomUUID(), 2))));
+    }
+
+    @Test
+    void planWeights_manyAssignments_useOneCall_thenTheCache() {
+        BatchCase c = batchCase();
+        Mockito.when(c.f().plans().planWeights(Mockito.any())).thenReturn(c.weights());
+
+        assertEquals(Map.of(c.student(), new BigDecimal("3.25")), c.score());
+        assertEquals(Map.of(c.student(), new BigDecimal("3.25")), c.score());
+        Mockito.verify(c.f().plans(), Mockito.times(1)).planWeights(Mockito.any());
+        Mockito.verify(c.f().plans(), Mockito.never()).plans(Mockito.any());
+    }
+
+    @Test
+    void planWeights_batchFails_perAssignmentCallsGiveTheSameScore() {
+        BatchCase c = batchCase();
+        Mockito.when(c.f().plans().planWeights(Mockito.any())).thenThrow(new RuntimeException("405"));
+        c.weights().forEach((id, plans) -> Mockito.when(c.f().plans().plans(id)).thenReturn(plans));
+
+        assertEquals(Map.of(c.student(), new BigDecimal("3.25")), c.score());
+    }
+
+    @Test
+    void planWeights_assignmentMissingFromBatch_isAskedOnItsOwn() {
+        BatchCase c = batchCase();
+        Mockito.when(c.f().plans().planWeights(Mockito.any())).thenReturn(Map.of(c.a(), c.weights().get(c.a())));
+        Mockito.when(c.f().plans().plans(c.b())).thenReturn(c.weights().get(c.b()));
+
+        assertEquals(Map.of(c.student(), new BigDecimal("3.25")), c.score());
+        Mockito.verify(c.f().plans(), Mockito.never()).plans(c.a());
+    }
+
+    @Test
+    void planWeights_singleAssignment_keepsTheOldCall() {
+        BatchCase c = batchCase();
+        Mockito.when(c.f().plans().plans(c.a())).thenReturn(c.weights().get(c.a()));
+
+        c.f().service().weightedScoreByPlan(List.of(c.a()), c.student());
+        Mockito.verify(c.f().plans(), Mockito.never()).planWeights(Mockito.any());
+    }
+
     private Result result(UUID student, UUID assignment, UUID plan, String score, String maxScore,
             int planWeight) {
         return Result.builder()
