@@ -367,4 +367,77 @@ class DomainApiToolTest {
         assertTrue(result.isSuccess(), result.getMessage());
         server.verify();
     }
+
+    private DomainApiTool scoreComponentsTool(RestClient client) {
+        return new DomainApiTool("setScoreComponents", "Thay toàn bộ thành phần điểm", "ROLE_LECTURER", "PUT",
+                "/api/v1/classes/{classId}/score-components", new String[]{"classId"}, new String[]{}, true, null,
+                client, mapper);
+    }
+
+    private com.fasterxml.jackson.databind.JsonNode scoreComponents(String payload) throws Exception {
+        return mapper.readTree("{\"classId\":\"3fb08dbb-c203-40e5-a67f-ada553962db0\",\"payload\":" + payload + "}");
+    }
+
+    private static String component(String type, String weight) {
+        return "{\"type\":\"" + type + "\",\"weight\":" + weight + "}";
+    }
+
+    @Test
+    void scoreComponentSchemaStatesWeightUnitAndTypes() throws Exception {
+        var item = mapper.readTree(scoreComponentsTool(RestClient.create("http://localhost:1"))
+                .getToolDefinition().inputSchema()).path("properties").path("payload").path("items").path("properties");
+        assertEquals(0.001, item.path("weight").path("minimum").asDouble());
+        assertEquals(1.0, item.path("weight").path("maximum").asDouble());
+        assertTrue(item.path("weight").path("description").asText().contains("10% = 0.1"));
+        assertEquals(4, item.path("type").path("enum").size());
+    }
+
+    @Test
+    void scoreComponentsAreCheckedBeforeAskingForConsent() throws Exception {
+        DomainApiTool tool = scoreComponentsTool(RestClient.create("http://localhost:1"));
+        java.util.Map<String, String> invalid = java.util.Map.of(
+                "[" + component("ATTENDANCE", "10") + "," + component("EXERCISE", "40") + "," + component("FINAL_EXAM", "50") + "]", "10% = 0.1",
+                "[" + component("ATTENDANCE", "0.1") + "," + component("FINAL_EXAM", "0.5") + "]", "tổng",
+                "[" + component("ATTENDANCE", "0.7") + "," + component("FINAL_EXAM", "0.3") + "]", "0.4",
+                "[" + component("ATTENDANCE", "0.5") + "," + component("EXERCISE", "0.5") + "]", "FINAL_EXAM",
+                "[" + component("EXERCISE", "0.25") + "," + component("EXERCISE", "0.25") + "," + component("FINAL_EXAM", "0.5") + "]", "trùng",
+                "[" + component("MIDTERM", "0.5") + "," + component("FINAL_EXAM", "0.5") + "]", "MIDTERM",
+                "[" + component("ATTENDANCE", "\"0.5\"") + "," + component("FINAL_EXAM", "0.5") + "]", "weight",
+                "[]", "FINAL_EXAM");
+        for (var entry : invalid.entrySet()) {
+            ToolResult result = tool.validateArguments(scoreComponents(entry.getKey()));
+            assertNotNull(result, "accepted " + entry.getKey());
+            assertEquals("INVALID_ARGUMENTS", result.getCode());
+            assertTrue(result.getMessage().contains(entry.getValue()), entry.getKey() + " -> " + result.getMessage());
+        }
+        assertNull(tool.validateArguments(scoreComponents("[" + component("ASSIGNMENT", "0.1") + ","
+                + component("ATTENDANCE", "0.1") + "," + component("EXERCISE", "0.3") + "," + component("FINAL_EXAM", "0.5") + "]")));
+    }
+
+    @Test
+    void scoreComponentPreviewShowsPercentInsteadOfJson() throws Exception {
+        String preview = scoreComponentsTool(RestClient.create("http://localhost:1")).summarize(scoreComponents(
+                "[" + component("ATTENDANCE", "0.125") + "," + component("EXERCISE", "0.275") + "," + component("FINAL_EXAM", "0.6") + "]"));
+        assertNotNull(preview);
+        assertTrue(preview.contains("| Điểm thi cuối kỳ (FINAL_EXAM) | 60% |"), preview);
+        assertTrue(preview.contains("| 12.5% |"), preview);
+        assertTrue(preview.contains("/classes/3fb08dbb-c203-40e5-a67f-ada553962db0"), preview);
+        assertTrue(preview.contains("Bạn có đồng ý"), preview);
+        assertFalse(preview.contains("{"), preview);
+    }
+
+    @Test
+    void genericValidationFailureIncludesFieldDetail() throws Exception {
+        RestClient.Builder builder = RestClient.builder().baseUrl("http://course.local");
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("http://course.local/api/v1/classes/3fb08dbb-c203-40e5-a67f-ada553962db0/score-components"))
+                .andRespond(org.springframework.test.web.client.response.MockRestResponseCreators
+                        .withStatus(HttpStatus.BAD_REQUEST).contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"status\":400,\"message\":\"Validation failed\",\"error\":\"[0].weight: invalid\"}"));
+        AgentContext context = new AgentContext(UUID.randomUUID(), "", Set.of("ROLE_LECTURER"), UUID.randomUUID(), UUID.randomUUID(), "secret");
+        ToolResult result = scoreComponentsTool(builder.build()).execute(scoreComponents("["
+                + component("ATTENDANCE", "0.5") + "," + component("FINAL_EXAM", "0.5") + "]"), context);
+        assertEquals("DOMAIN_REJECTED", result.getCode());
+        assertTrue(result.getMessage().contains("Validation failed ([0].weight: invalid)"), result.getMessage());
+    }
 }
