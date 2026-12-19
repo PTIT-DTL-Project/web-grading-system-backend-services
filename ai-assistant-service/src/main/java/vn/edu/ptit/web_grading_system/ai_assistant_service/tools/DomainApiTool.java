@@ -9,12 +9,18 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.web.client.RestClient;
 
+import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.*;
 
 /** A narrowly configured, caller-scoped wrapper around one public domain API. */
 public class DomainApiTool implements AgentTool {
     private static final int MAX_QUESTIONS = 10;
+
+    // Same rules as course-service ScoreComponentRequest and ScoreService.validateComponents.
+    private static final List<String> SCORE_COMPONENT_TYPES = List.of("ATTENDANCE", "ASSIGNMENT", "EXERCISE", "FINAL_EXAM");
+    private static final BigDecimal MIN_COMPONENT_WEIGHT = new BigDecimal("0.001");
+    private static final BigDecimal MIN_FINAL_EXAM_WEIGHT = new BigDecimal("0.4");
 
     private final String name, description, role, method, path;
     private final String[] pathKeys, queryKeys;
@@ -189,7 +195,12 @@ public class DomainApiTool implements AgentTool {
         try {
             JsonNode body = mapper.readTree(e.getResponseBodyAsString());
             String reason = body.path("message").asText("").trim();
-            if (reason.isBlank()) reason = body.path("error").asText("").trim();
+            String detail = body.path("error").asText("").trim();
+            if (reason.isBlank()) reason = detail;
+            // course-service puts the failing fields in "error" and only this fixed text in "message".
+            else if (reason.equals("Validation failed") && !detail.isBlank() && !detail.equals("null")) {
+                reason += " (" + detail + ")";
+            }
             if (!reason.isBlank() && !reason.equals("null")) {
                 reason = reason.replaceAll("[\\p{Cntrl}]+", " ");
                 return message + ": " + reason.substring(0, Math.min(reason.length(), 400));
@@ -218,6 +229,7 @@ public class DomainApiTool implements AgentTool {
                                 : !args.path("payload").isObject())))) {
             return ToolResult.error("INVALID_ARGUMENTS", "payload không đúng cấu trúc JSON", false);
         }
+        if (name.equals("setScoreComponents")) return validateScoreComponents(args.path("payload"));
         if (name.equals("updateAssignment") && args.path("payload").isEmpty()) {
             return ToolResult.error("INVALID_ARGUMENTS", "payload cần ít nhất một trường muốn sửa", false);
         }
@@ -248,6 +260,42 @@ public class DomainApiTool implements AgentTool {
         if (name.equals("createTestQuestion") || name.equals("createTestStep") || name.equals("createTestSteps") || name.equals("updateTestStep"))
             return validateStepPayloads(args);
         return null;
+    }
+
+    /** Rejects weights course-service would refuse, so the model corrects them before the lecturer is asked to approve. */
+    private ToolResult validateScoreComponents(JsonNode components) {
+        Set<String> types = new HashSet<>();
+        BigDecimal sum = BigDecimal.ZERO;
+        BigDecimal finalExam = null;
+        for (int i = 0; i < components.size(); i++) {
+            String location = "payload[" + i + "]";
+            String type = components.get(i).path("type").asText("");
+            JsonNode weight = components.get(i).path("weight");
+            if (!SCORE_COMPONENT_TYPES.contains(type))
+                return invalidStep(location, "type '" + type + "' không hợp lệ, chỉ nhận " + String.join(", ", SCORE_COMPONENT_TYPES));
+            if (!types.add(type)) return invalidStep(location, "type " + type + " bị trùng");
+            if (!weight.isNumber() || weight.decimalValue().compareTo(MIN_COMPONENT_WEIGHT) < 0
+                    || weight.decimalValue().compareTo(BigDecimal.ONE) > 0)
+                return invalidStep(location, "weight phải là số thập phân từ 0.001 đến 1, không phải phần trăm (10% = 0.1)");
+            sum = sum.add(weight.decimalValue());
+            if (type.equals("FINAL_EXAM")) finalExam = weight.decimalValue();
+        }
+        if (finalExam == null) return ToolResult.error("INVALID_ARGUMENTS", "payload phải có thành phần FINAL_EXAM", false);
+        if (finalExam.compareTo(MIN_FINAL_EXAM_WEIGHT) < 0)
+            return ToolResult.error("INVALID_ARGUMENTS", "weight của FINAL_EXAM phải từ 0.4 (40%) trở lên", false);
+        if (sum.subtract(BigDecimal.ONE).abs().compareTo(MIN_COMPONENT_WEIGHT) > 0)
+            return ToolResult.error("INVALID_ARGUMENTS", "tổng weight phải bằng 1 (100%), hiện là " + sum.toPlainString(), false);
+        return null;
+    }
+
+    private static String scoreComponentLabel(String type) {
+        return switch (type) {
+            case "ATTENDANCE" -> "Điểm chuyên cần";
+            case "ASSIGNMENT" -> "Điểm assignment";
+            case "EXERCISE" -> "Điểm bài tập";
+            case "FINAL_EXAM" -> "Điểm thi cuối kỳ";
+            default -> type;
+        };
     }
 
     /** Checks the whole batch before it is shown for approval, so the lecturer approves something that can be saved. */
@@ -630,6 +678,16 @@ public class DomainApiTool implements AgentTool {
             sb.append("Mình đã chuẩn bị tạo bước **").append(escape(stepName)).append("** (")
                     .append(typeDesc).append("): ").append(checkDesc).append(".\n");
             sb.append("\nSau khi tạo, gõ **tiếp** để làm câu kế tiếp.");
+        } else if (name.equals("setScoreComponents")) {
+            sb.append("Mình đã chuẩn bị thay **toàn bộ** thành phần điểm của [lớp này](/classes/")
+                    .append(arguments.path("classId").asText()).append(") bằng:\n\n| Thành phần | Trọng số |\n|---|---|\n");
+            for (JsonNode component : payload) {
+                String type = component.path("type").asText();
+                sb.append("| ").append(scoreComponentLabel(type)).append(" (").append(type).append(") | ")
+                        .append(component.path("weight").decimalValue().movePointRight(2).stripTrailingZeros().toPlainString())
+                        .append("% |\n");
+            }
+            sb.append("\nThành phần không có trong bảng sẽ bị bỏ khỏi lớp. Bạn có đồng ý thực hiện thao tác này không?");
         } else {
             return null;
         }
@@ -762,7 +820,10 @@ public class DomainApiTool implements AgentTool {
                 yield Map.of("type", "object", "properties", props, "minProperties", 1);
             }
             case "setScoreComponents" -> Map.of("type", "array", "items", Map.of("type", "object",
-                    "properties", Map.of("type", text, "weight", Map.of("type", "number")),
+                    "properties", Map.of("type", Map.of("type", "string", "enum", SCORE_COMPONENT_TYPES),
+                            "weight", Map.of("type", "number", "minimum", 0.001, "maximum", 1, "description",
+                                    "Trọng số dạng thập phân, không phải phần trăm (10% = 0.1). Tổng các weight phải bằng 1; "
+                                            + "bắt buộc có FINAL_EXAM với weight từ 0.4 trở lên")),
                     "required", List.of("type", "weight")));
             case "setStudentScores" -> Map.of("type", "array", "items", Map.of("type", "object",
                     "properties", Map.of("componentType", text, "score", Map.of("type", "number")),

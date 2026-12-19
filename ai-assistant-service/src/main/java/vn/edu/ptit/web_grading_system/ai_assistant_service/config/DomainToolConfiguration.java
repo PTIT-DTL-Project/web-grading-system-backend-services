@@ -61,7 +61,7 @@ public class DomainToolConfiguration {
     @Bean AgentTool updateAssignment() { return plan("updateAssignment", "Sửa bài tập: tên, mô tả, chủ đề, thời gian khởi động, thời gian chạy tối đa (mili giây), giới hạn bộ nhớ (MB), CPU. payload chỉ cần các trường muốn đổi, các trường khác giữ nguyên; cần duyệt.", L, "PUT", "/api/v1/assignments/{assignmentId}", new String[]{"assignmentId"}, true); }
     @Bean AgentTool publishAssignment() { return plan("publishAssignment", "Xuất bản bài tập; cần duyệt.", L, "POST", "/api/v1/assignments/{assignmentId}/publish", new String[]{"assignmentId"}, false); }
     @Bean AgentTool archiveClass() { return plan("archiveClass", "Lưu trữ lớp mình quản lý; cần duyệt.", L, "PUT", "/api/v1/classes/{classId}/archive", new String[]{"classId"}, false); }
-    @Bean AgentTool setScoreComponents() { return plan("setScoreComponents", "Thay toàn bộ thành phần điểm bằng payload là mảng {type, weight}; cần duyệt.", L, "PUT", "/api/v1/classes/{classId}/score-components", new String[]{"classId"}, true); }
+    @Bean AgentTool setScoreComponents() { return plan("setScoreComponents", "Thay toàn bộ thành phần điểm và trọng số của lớp; cần duyệt.", L, "PUT", "/api/v1/classes/{classId}/score-components", new String[]{"classId"}, true); }
     @Bean AgentTool setStudentScores() { return plan("setStudentScores", "Cập nhật điểm bằng payload là mảng {componentType, score}; cần duyệt.", L, "PUT", "/api/v1/classes/{classId}/students/{studentCode}/scores", new String[]{"classId", "studentCode"}, true); }
 
     @Bean AgentTool getMySubmissionHistory() { return new vn.edu.ptit.web_grading_system.ai_assistant_service.tools.SubmissionHistoryTool(S, submission, resultService, mapper); }
